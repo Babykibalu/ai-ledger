@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, SendHorizontal, Sparkles, Trash2 } from 'lucide-react';
 import type { AssistantChatRequest, AssistantChatResponse } from '@shared/types';
 import { chatAssistant } from '../api/client';
@@ -27,6 +27,96 @@ const providerNames: Record<string, string> = {
 function formatMonthLabel(month: string): string {
   const [y, m] = month.split('-');
   return `${y} 年 ${Number(m)} 月`;
+}
+
+function renderInlineMarkdown(text: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const pattern = /(\*\*[^*\n]+?\*\*|`[^`\n]+?`|\*(?!\s)[^*\n]+?(?<!\s)\*)/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  let key = 0;
+  while ((match = pattern.exec(text)) !== null) {
+    if (match.index > lastIndex) nodes.push(text.slice(lastIndex, match.index));
+    const token = match[0];
+    if (token.startsWith('**') && token.endsWith('**')) {
+      nodes.push(<strong key={key++} className="font-semibold text-ink">{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith('`') && token.endsWith('`')) {
+      nodes.push(<code key={key++} className="rounded bg-card px-1 py-0.5 font-mono text-xs">{token.slice(1, -1)}</code>);
+    } else if (token.startsWith('*') && token.endsWith('*')) {
+      nodes.push(<em key={key++}>{token.slice(1, -1)}</em>);
+    } else {
+      nodes.push(token);
+    }
+    lastIndex = match.index + token.length;
+  }
+  if (lastIndex < text.length) nodes.push(text.slice(lastIndex));
+  return nodes;
+}
+
+function AssistantMarkdown({ text }: { text: string }) {
+  const lines = text.replace(/\r\n/g, '\n').split('\n');
+  const blocks: ReactNode[] = [];
+  let i = 0;
+  let key = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) {
+      i++;
+      continue;
+    }
+    if (/^\s*[-*•]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*•]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*•]\s+/, ''));
+        i++;
+      }
+      blocks.push(
+        <ul key={key++} className="list-disc space-y-1 pl-4">
+          {items.map((item, idx) => <li key={idx}>{renderInlineMarkdown(item)}</li>)}
+        </ul>,
+      );
+      continue;
+    }
+    if (/^\s*\d+[.)]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+[.)]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+[.)]\s+/, ''));
+        i++;
+      }
+      blocks.push(
+        <ol key={key++} className="list-decimal space-y-1 pl-4">
+          {items.map((item, idx) => <li key={idx}>{renderInlineMarkdown(item)}</li>)}
+        </ol>,
+      );
+      continue;
+    }
+    const heading = line.match(/^\s*#{1,4}\s+(.*)$/);
+    if (heading) {
+      blocks.push(<p key={key++} className="font-semibold text-ink">{renderInlineMarkdown(heading[1])}</p>);
+      i++;
+      continue;
+    }
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^\s*([-*•]|\d+[.)]|#{1,4})\s+/.test(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i++;
+    }
+    blocks.push(
+      <p key={key++}>
+        {paraLines.map((pLine, idx) => (
+          <span key={idx}>
+            {idx > 0 && <br />}
+            {renderInlineMarkdown(pLine)}
+          </span>
+        ))}
+      </p>,
+    );
+  }
+  return <div className="space-y-1.5">{blocks}</div>;
 }
 
 export function AssistantPage(props: AssistantPageProps) {
@@ -123,11 +213,11 @@ function Conversation({ month, onMonthChange, onToast }: AssistantPageProps) {
           </button>)}
         </div> : <>
           {messages.map(({ role, content }, i) => <div key={i}
-            className={'w-fit max-w-[88%] whitespace-pre-wrap rounded-2xl px-4 py-3 leading-relaxed [overflow-wrap:anywhere] ' +
+            className={'w-fit max-w-[88%] rounded-2xl px-4 py-3 leading-relaxed [overflow-wrap:anywhere] ' +
               (role === 'user'
-                ? 'ml-auto rounded-br-sm bg-accent text-white'
+                ? 'ml-auto whitespace-pre-wrap rounded-br-sm bg-accent text-white'
                 : 'rounded-bl-sm bg-[var(--card-soft)] text-ink')}>
-            {content}
+            {role === 'assistant' ? <AssistantMarkdown text={content} /> : content}
           </div>)}
           {pending && <p className="text-xs text-muted" role="status">正在结合本月账单分析…</p>}
         </>}
