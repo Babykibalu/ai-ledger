@@ -86,6 +86,7 @@ npm run dev:api
 
 ## 📚 更多文档
 
+- [协作与魔改规范](CONTRIBUTING.md)
 - [Cloudflare 手动部署、备份与自定义域名](docs/DEPLOY_CLOUDFLARE.md)
 - [iPhone 快捷指令完整玩法（含 Apple Pay 与语音记账）](docs/IPHONE_SHORTCUTS.md)
 - [架构与 API 说明](PROJECT_STATE.md)

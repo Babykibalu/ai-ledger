@@ -7,6 +7,9 @@
 ### 修复与体验优化
 - **AI 财务管家支持 Markdown 渲染**（[web/src/pages/AssistantPage.tsx](web/src/pages/AssistantPage.tsx)）：修复 AI 回复中 `**加粗**`、`*斜体*`、行内代码、有序/无序列表被直接显示成纯文本星号的问题（纯 React 安全渲染，无 XSS 风险）。
 
+### 文档与协作
+- **新增开源协作与魔改规范**（[CONTRIBUTING.md](CONTRIBUTING.md)、[README.md](README.md)）：明确 Fork + PR 双向同步流程、防隐私泄露红线、数据库增量迁移规范与提交前检查命令。
+
 ---
 
 ## [v0.1.0] - 2026-12-18（首次建库发布基线：`89ec8a6`）
