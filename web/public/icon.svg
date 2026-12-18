@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="AI 记账">
+  <defs>
+    <linearGradient id="sky" x2=".8" y2="1">
+      <stop stop-color="#63dcff"/><stop offset=".52" stop-color="#2869ed"/><stop offset="1" stop-color="#3431a3"/>
+    </linearGradient>
+    <linearGradient id="paper" x2=".35" y2="1">
+      <stop stop-color="white"/><stop offset="1" stop-color="#d9ecff"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="#bcfff5" stop-opacity=".85"/><stop offset="1" stop-color="#a7fff7" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="depth" x="-30%" y="-30%" width="160%" height="170%">
+      <feDropShadow dx="0" dy="15" stdDeviation="16" flood-color="#10247b" flood-opacity=".42"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#sky)"/>
+  <rect x="5" y="5" width="502" height="502" rx="112" fill="none" stroke="#fff" stroke-opacity=".2" stroke-width="5"/>
+  <g filter="url(#depth)">
+    <rect x="114" y="113" width="258" height="301" rx="45" fill="#123da0"/>
+    <rect x="125" y="342" width="235" height="58" rx="29" fill="#b8d7ff"/>
+    <path fill="url(#paper)" d="M162 103h133q-4 85 77 96v171H158q-27 0-44 18V151q0-48 48-48Z"/>
+    <path d="M168 103v266" stroke="#85b8fc" stroke-width="12"/>
+    <path d="M217 232h98m-98 55h63" fill="none" stroke="#3064d9" stroke-width="21" stroke-linecap="round"/>
+  </g>
+  <circle cx="367" cy="129" r="105" fill="url(#glow)"/>
+  <path fill="#fff" d="M368 54c11 55 17 62 71 74-54 11-60 18-71 73-12-55-18-62-72-73 54-12 60-19 72-74Z"/>
+  <path fill="#abfff1" d="M425 180q4 24 27 28-23 4-27 28-4-24-27-28 23-4 27-28Z"/>
+</svg>

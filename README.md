@@ -1,0 +1,91 @@
+# AI Ledger · iPhone 快捷指令 + AI 私人记账
+
+用 iPhone 轻点手机背面截屏，结合 AI 约 3 秒完成自动记账。数据完全存在你自己的 Cloudflare 账号下（免费额度足够个人长期免费使用）。
+
+## ✨ 核心特性
+
+- **iPhone PWA 体验**：添加到主屏幕即像原生 App，支持 **Apple 极简风 / 暗黑金融风 / 奶油手账风** 3 套视觉风格 + 扩展皮肤。
+- **开箱即用快捷指令**：仓库内置已签名、不含任何隐私信息的 [截屏记账-已签名模板.shortcut](shortcuts/截屏记账-已签名模板.shortcut)，导入 iPhone 时按弹窗填两行即可用。
+- **智能报表与分析**：支持月报表 & 年报表、日均/单均消费、周环比/月环比、平滑趋势折线图、银行卡细分、分类占比与 CSV 导出。
+- **双 AI 引擎 + 离线兜底**：支持 Google Gemini（默认 `gemini-3.5-flash-lite`）与 OpenAI 兼容接口；不配 AI Key 也能用内置本地规则记账，并越用越懂你的商户习惯。
+
+---
+
+## 🚀 3 分钟一键部署（给朋友的懒人指南）
+
+### 部署前准备（只需 2 样）
+1. 电脑安装 [Node.js（LTS 版本）](https://nodejs.org/)；
+2. 注册一个免费的 [Cloudflare 账号](https://dash.cloudflare.com/)（验证邮箱即可，免费套餐无需绑卡）。
+
+### 开始一键部署
+下载本仓库（`git clone` 或点击 GitHub 页面的 **Code → Download ZIP** 解压），然后任选一种方式启动向导：
+
+- **Windows 用户**：直接双击根目录的 **`一键部署.bat`**
+- **macOS 用户**：直接双击根目录的 **`一键部署.command`**（若提示权限，终端执行 `chmod +x 一键部署.command` 后再双击）
+- **命令行用户**：
+  ```bash
+  npm install
+  npm run setup
+  ```
+
+向导会自动完成以下全部工作，无需手动改配置文件：
+1. 打开浏览器登录授权你的 Cloudflare 账号；
+2. 自动创建你自己的云端 D1 数据库 `ai-ledger-db` 并初始化表结构；
+3. 自动构建前端并部署到你自己的 `https://ai-ledger.<你的子域>.workers.dev`；
+4. 引导你设置 **6 位网页解锁 PIN**、自动生成 **32 位快捷指令 Token**、可选填入 **Gemini API Key**，全部加密写入 Cloudflare Secrets；
+5. 最后在屏幕上打印你的专属网址、PIN 和快捷指令参数。
+
+> 💡 **国内访问小提示**：免费域名 `*.workers.dev` 在国内通常需要代理访问；如果希望 iPhone 快捷指令完全直连，可在 Cloudflare Worker 的「设置 → 域和路由」里绑定自己的自定义域名。
+
+---
+
+## 📱 配置 iPhone 自动记账（30 秒）
+
+1. **安装主屏幕 App**：用 iPhone Safari 打开向导给出的「网页访问地址」→ 输入 6 位 PIN → 点底部「分享 → 添加到主屏幕」。
+2. **一键导入快捷指令**：把仓库里的 [shortcuts/截屏记账-已签名模板.shortcut](shortcuts/截屏记账-已签名模板.shortcut) 通过微信文件传输助手/隔空投送发到 iPhone → 用「快捷指令」打开 → 按弹窗依次粘贴向导输出的：
+   - **记账接口网址**：`https://你的域名/api/ingest`
+   - **授权标头**：`Bearer 你的32位Token`
+3. **绑定轻点手机背面**：iPhone「设置 → 辅助功能 → 触控 → 轻点背面 → 轻点三下」→ 勾选刚导入的快捷指令。以后在微信/支付宝支付成功页轻点手机背面三下即可自动记账！
+
+---
+
+## 🔄 后续同步最新版本
+
+因为每个人的个人配置 `wrangler.jsonc` 都在 `.gitignore` 中被忽略，拉取更新不会覆盖你的数据库和密钥：
+
+```bash
+git pull
+npm install
+npm run deploy
+```
+*(若新版本包含新的 `migrations/*.sql` 文件，部署前顺手跑一句 `npm run db:migrate:remote` 即可。)*
+
+---
+
+## 🛠️ 本地开发与常用命令
+
+首次本地体验：
+```bash
+cp wrangler.example.jsonc wrangler.jsonc
+cp .dev.vars.example .dev.vars
+npm install
+npm run db:migrate:local
+npm run build:web
+npm run dev:api
+```
+浏览器打开 <http://127.0.0.1:8787>，本地默认 PIN 为 `123456`。
+
+| 用途 | 命令 |
+| :--- | :--- |
+| 一键部署向导 | `npm run setup` |
+| 启动本地 API（含已构建前端） | `npm run dev:api` |
+| 前端热更新开发 | `npm run dev:web` |
+| 类型检查 | `npm run typecheck` / `npx tsc -p tsconfig.web.json --noEmit` |
+| 单元测试 | `npm test` |
+| 构建前端并部署到 Cloudflare | `npm run deploy` |
+
+## 📚 更多文档
+
+- [Cloudflare 手动部署、备份与自定义域名](docs/DEPLOY_CLOUDFLARE.md)
+- [iPhone 快捷指令完整玩法（含 Apple Pay 与语音记账）](docs/IPHONE_SHORTCUTS.md)
+- [架构与 API 说明](PROJECT_STATE.md)

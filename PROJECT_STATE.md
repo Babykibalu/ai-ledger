@@ -1,0 +1,132 @@
+# AI Ledger — PROJECT_STATE（断点交接总表）
+
+iPhone 快捷指令 + AI 自动记账 PWA。技术栈：Cloudflare Workers + Hono + D1 + Vite/React/Tailwind v4（静态资源由同一 Worker 托管）。
+
+## 路线图
+
+| 期 | 内容 | 状态 |
+| :-- | :-- | :-- |
+| 1 | 工程地基、D1 迁移、共享契约、交接总表 | ✅ 完成 |
+| 2 | 后端 Worker（`src/`）：鉴权、ingest（AI 解析 + 规则 + 去重）、交易 CRUD、统计、订阅识别、设置、助手、测试 | ✅ 完成 |
+| 3 | 前端 PWA（`web/`）：登录、账单列表、录入、统计图、待审核、设置/主题、离线同步、manifest/SW | ✅ 完成 |
+| 4 | 文档与上线准备（部署指南、快捷指令、维护说明） | ✅ 完成 |
+
+## 目录约定
+
+```
+src/          第 2 期：Worker 入口 src/index.ts（Hono app，export default）
+web/          第 3 期：Vite root；入口 web/index.html、web/src/**
+shared/       types.ts / categories.ts（前后端共用，别名 @shared/*）
+migrations/   D1 迁移（只增不改，新增 0002_*.sql ...）
+tests/        第 2 期 vitest
+dist/web/     前端构建产物（Worker assets 目录，git 忽略）
+```
+
+## 环境绑定（wrangler.jsonc 已冻结）
+
+- `env.DB`（D1 `ai-ledger-db`）、`env.ASSETS`（静态资源）
+- vars：`AI_PROVIDER`(auto) `GEMINI_MODEL` `OPENAI_MODEL` `OPENAI_BASE_URL` `DAILY_AI_LIMIT`(50)
+- secrets（`.dev.vars` / `wrangler secret put`）：`APP_ACCESS_PIN`、`API_BEARER_TOKEN`、`GEMINI_API_KEY`、`OPENAI_API_KEY`
+- `run_worker_first: ["/api/*", "/robots.txt", "/health"]`，其余路径走 SPA 回落。
+- 注意：`database_id` 为全 0 占位，仅本地可用；首次上线执行 `wrangler d1 create ai-ledger-db` 后替换。
+- `src/env.ts` 已定义 `Env` 接口（DB: D1Database, ASSETS: Fetcher, 上述 vars/secrets）。
+
+## 冻结的 API 契约
+
+类型均来自 `shared/types.ts`。鉴权两种：
+- **Bearer**：`Authorization: Bearer <API_BEARER_TOKEN>`（快捷指令长期令牌）
+- **Session**：`Authorization: Bearer <login 返回的 token>`（PWA；第 2 期实现为 HMAC 签名且可过期的令牌，密钥派生自 `APP_ACCESS_PIN`+`API_BEARER_TOKEN`）
+- “App” = 接受 Session 或 Bearer 任一。统一错误体 `ApiError`（HTTP 401/400/429/500）。金额均为分，时间均为带偏移 ISO 字符串。
+
+| 方法 | 路径 | 鉴权 | 请求 | 响应 |
+| :-- | :-- | :-- | :-- | :-- |
+| GET | `/health` | 无 | — | `{ ok: true }` |
+| GET | `/robots.txt` | 无 | — | `User-agent: *\nDisallow: /` |
+| GET | `/api/auth/status` | 无（带令牌则 authenticated=true） | — | `AuthStatusResponse` |
+| POST | `/api/auth/login` | 无 | `LoginRequest` | `LoginResponse` |
+| POST | `/api/ingest` | Bearer(快捷指令) 或 Session | `IngestRequest` | `IngestResponse` |
+| GET | `/api/transactions` | App | query: `ListTransactionsQuery` | `ListTransactionsResponse` |
+| POST | `/api/transactions` | App | `CreateTransactionInput` | `TransactionDTO`（201；同 id/dedupKey 幂等返回已有） |
+| POST | `/api/transactions/sync` | App | `{ items: CreateTransactionInput[] }` | `{ results: IngestItemResult[] }`（离线同步，source 默认 `offline_sync`） |
+| GET | `/api/transactions/:id` | App | — | `TransactionDTO` |
+| PATCH | `/api/transactions/:id` | App | `UpdateTransactionInput` | `TransactionDTO`（改分类时自动学习 merchant_rules，needsReview 置 false） |
+| DELETE | `/api/transactions/:id` | App | — | `{ ok: true }` |
+| GET | `/api/stats?month=YYYY-MM` | App | — | `StatsResponse` |
+| GET | `/api/subscriptions` | App | — | `{ items: SubscriptionAlert[] }` |
+| GET | `/api/rules` | App | — | `{ items: MerchantRuleDTO[] }` |
+| DELETE | `/api/rules/:id` | App | — | `{ ok: true }` |
+| GET | `/api/settings` | App | — | `AppSettings` |
+| PUT | `/api/settings` | App | `UpdateSettingsInput` | `AppSettings` |
+| POST | `/api/assistant/chat` | App | `AssistantChatRequest` | `AssistantChatResponse` |
+| GET | `/api/export?month=YYYY-MM` | App | — | CSV（text/csv, UTF-8 BOM） |
+
+约定：
+- DB 列 snake_case ↔ DTO camelCase；`needs_review/is_aa/aa_settled` 0/1 ↔ boolean。
+- `settings.value` 为 JSON 字符串（`theme` → `"apple"`、`monthly_budget_cents` → `400000`、`custom_categories` → `[]`）。
+- `dedup_key` 建议：`sha1(amountCents|merchant|occurredAt 精确到分钟)`；冲突则返回 `status:'duplicate'`。
+- AI 解析失败/额度超限（`ai_usage_daily`，上限 `DAILY_AI_LIMIT`）时降级 `fallback`（正则 + merchant_rules），并 `needsReview=true`。
+- 开发期 CORS 不需要（Vite 代理 `/api` → 8787）。
+
+## 数据库（migrations/0001_init.sql，已本地验证）
+
+| 表 | 说明 |
+| :-- | :-- |
+| `transactions` | 账单。`type` CHECK(expense/income/transfer/refund)；`dedup_key` UNIQUE；索引 occurred_at/type/category/needs_review；`category` 存分类 id |
+| `merchant_rules` | 商户→分类学习规则，`merchant_pattern` UNIQUE，`hit_count` 命中次数 |
+| `settings` | KV；默认 theme/monthly_budget_cents/currency/ai_provider/custom_categories |
+| `ai_usage_daily` | 每日 AI 调用计数，`day` 为 `YYYY-MM-DD`（Asia/Shanghai） |
+
+## 本地命令
+
+```powershell
+cd D:\ai-ledger
+npm install
+npm run db:migrate:local   # 应用迁移到 .wrangler/state（本地 D1）
+npm run dev:api            # Worker http://127.0.0.1:8787
+npm run dev:web            # Vite   http://localhost:5173（代理 /api）
+npm run typecheck          # tsc --noEmit（src/ shared/ tests/）
+npx tsc -p tsconfig.web.json --noEmit   # 前端类型检查
+npm test                   # vitest run
+npm run build:web          # 产物 dist/web
+npm run deploy             # 构建 + 部署（第 4 期）
+```
+本地默认：PIN `123456`；Bearer `dev-shortcut-token-change-me-32ch`（见 `.dev.vars`）。
+
+## 第 1 期完成记录
+
+- `npm install` 成功（140 包，版本已在 package.json 中锁定为 ^实际安装版本）。
+- `npm run db:migrate:local` 成功，4 张业务表 + `d1_migrations` 已建，settings 5 条默认值已写入。
+- `tsc --noEmit`（根与 web 配置）通过。
+
+## 第 2 期完成记录（后端 + 双 AI 引擎）
+
+- **已交付核心模块**（src/ 共 26 个文件，零改动 `shared/` 与 `migrations/`）：
+  - 入口与环境：`src/index.ts`、`src/env.ts`、`src/utils/http.ts`、`src/utils/time.ts`
+  - 安全与限流：`src/middleware/auth.ts`（常量时间 Bearer + Web Crypto HMAC-SHA256 30 天 Session）、`src/middleware/rateLimit.ts`（D1 `ai_usage_daily` 每日 AI 次数硬限）
+  - 可插拔 AI 引擎：`src/ai/interface.ts`、`src/ai/router.ts`、`src/ai/prompts.ts`、`src/ai/sanitize.ts`（银行卡/余额/单号脱敏 + SHA-1 去重指纹）、`src/ai/classify.ts`、`src/ai/normalize.ts`、`src/ai/providers/gemini.ts`（Google Gemini REST Structured Output）、`src/ai/providers/openai.ts`（OpenAI/兼容接口 `json_schema strict:true`）、`src/ai/providers/fallback.ts`（离线/无 Key 智能解析与本地问答兜底）
+  - 数据访问与服务：`src/db/transactions.ts`、`src/db/rules.ts`、`src/db/settings.ts`、`src/services/ledger.ts`、`src/services/stats.ts`、`src/services/subscriptions.ts`
+  - 全部冻结路由：`src/routes/auth.ts`、`src/routes/ingest.ts`、`src/routes/transactions.ts`、`src/routes/account.ts`、`src/routes/reports.ts`
+  - 测试配置与单测：`vitest.config.ts`（独立于前端 `vite.config.ts` 的 `root: "web"`）、`tests/core.test.ts`
+- **实测验收结果（全部绿灯）**：
+  - `npm run typecheck`：0 报错通过
+  - `npm test`：12/12 单测通过（脱敏、去重指纹、微信优惠实付、退款/转账、语音多笔拆单+AA、商户规则记忆、订阅雷达、HMAC Session 签名/过期校验）
+  - 本地 npx wrangler dev --port 8787 使用隔离 D1，36 次 HTTP 请求断言全部通过。覆盖健康检查、robots、鉴权、两种令牌入账与重复提交 duplicate、交易 CRUD 和离线同步、分类纠正与规则学习、统计、订阅、设置持久化（apple → fintech → apple）、助手、UTF-8 BOM CSV 及 400/401/404。AI 使用 fallback，未调用远程模型。已清空测试交易和规则并停止本次进程。
+
+## 第 3 期完成记录（前端 iPhone PWA）
+
+- `web/` 共 21 个文件，提供账单录入、列表、统计、待审核和设置，支持 3 套主风格 + 4 套扩展皮肤。
+- 断网录入进入离线队列，联网后同步。Service Worker（SW）不缓存 `/api/*`。
+- 前端 `tsc` 检查 0 报错，`vite build` 产出于 `dist/web/`，由 Worker 托管。
+
+## 第 4 期完成记录（文档与上线准备）
+
+已完成 [Cloudflare 部署指南](docs/DEPLOY_CLOUDFLARE.md)、[iPhone 快捷指令指南](docs/IPHONE_SHORTCUTS.md) 和 [README.md](README.md)。远程环境尚未部署，剩余操作由用户在自己的 Cloudflare 账号下完成。
+
+## 上线前 4 步速查
+
+在项目根目录用 PowerShell 依次执行，首次上线详见[部署指南](docs/DEPLOY_CLOUDFLARE.md)。
+
+1. **登录**。运行 `npx wrangler login`，在浏览器中授权。
+2. **创建并初始化 D1**。运行 `npx wrangler d1 create ai-ledger-db`，将返回的 `database_id` 填入 `wrangler.jsonc` 原有绑定，替换全零占位值。运行 `npm run db:migrate:remote` 创建表。
+3. **设置密钥**。依次运行 `npx wrangler secret put APP_ACCESS_PIN` 和 `npx wrangler secret put API_BEARER_TOKEN`，按提示输入生产 PIN 和随机令牌。按需用同一命令设置 `GEMINI_API_KEY` 或 `OPENAI_API_KEY`。
+4. **部署并验证**。运行 `npm run deploy`，访问返回地址的 `/health`，再打开首页解锁并试记一笔。

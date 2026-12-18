@@ -1,0 +1,4 @@
+APP_ACCESS_PIN=123456
+API_BEARER_TOKEN=dev-shortcut-token-change-me-32ch
+GEMINI_API_KEY=
+OPENAI_API_KEY=

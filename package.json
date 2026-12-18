@@ -1,0 +1,35 @@
+{
+    "name":  "ai-ledger",
+    "version":  "0.1.0",
+    "private":  true,
+    "type":  "module",
+    "scripts":  {
+                    "dev:api":  "wrangler dev --port 8787",
+                    "dev:web":  "vite",
+                    "build:web":  "vite build",
+                    "typecheck":  "tsc --noEmit",
+                    "test":  "vitest run",
+                    "db:migrate:local":  "wrangler d1 migrations apply ai-ledger-db --local",
+                    "db:migrate:remote":  "wrangler d1 migrations apply ai-ledger-db --remote",
+                    "deploy":  "vite build && wrangler deploy",
+                    "setup":  "node scripts/setup.mjs"
+                },
+    "dependencies":  {
+                         "hono":  "^4.13.27",
+                         "lucide-react":  "^1.94.0",
+                         "react":  "^19.3.1",
+                         "react-dom":  "^19.3.1"
+                     },
+    "devDependencies":  {
+                            "@cloudflare/workers-types":  "^5.20261216.1",
+                            "@tailwindcss/vite":  "^4.3.5",
+                            "@types/react":  "^19.3.4",
+                            "@types/react-dom":  "^19.3.0",
+                            "@vitejs/plugin-react":  "^6.3.1",
+                            "tailwindcss":  "^4.3.5",
+                            "typescript":  "^5.9.3",
+                            "vite":  "^8.4.4",
+                            "vitest":  "^5.1.2",
+                            "wrangler":  "^4.175.0"
+                        }
+}

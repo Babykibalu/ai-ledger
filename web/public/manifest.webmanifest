@@ -1,0 +1,16 @@
+{
+  "id": "/",
+  "lang": "zh-CN",
+  "name": "AI 自动记账",
+  "short_name": "AI 记账",
+  "description": "随手记录收支，查看预算与消费趋势。",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f6fa",
+  "theme_color": "#f4f6fa",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

@@ -1,0 +1,133 @@
+import type {
+  ApiError, AppSettings, AssistantChatRequest, AssistantChatResponse, AuthStatusResponse,
+  CreateTransactionInput, IngestItemResult, IngestRequest, IngestResponse,
+  ListTransactionsQuery, ListTransactionsResponse, LoginRequest, LoginResponse,
+  MerchantRuleDTO, StatsResponse, SubscriptionAlert, TransactionDTO,
+  UpdateSettingsInput, UpdateTransactionInput, YearlyStatsResponse,
+} from '@shared/types';
+
+const TOKEN_KEY = 'ai_ledger_token';
+export const getToken = () => localStorage.getItem(TOKEN_KEY);
+
+export function setToken(token: string | null) {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+let unauthorized: (() => void) | undefined;
+
+export function setUnauthorizedHandler(handler?: () => void) {
+  unauthorized = handler;
+  return () => {
+    if (unauthorized === handler) unauthorized = undefined;
+  };
+}
+
+export class ApiRequestError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+    readonly isNetworkError = false,
+  ) {
+    super(message);
+    this.name = 'ApiRequestError';
+  }
+}
+
+const networkError = () => new ApiRequestError('网络连接失败，请检查网络后重试', 0, undefined, true);
+
+async function request<T>(
+  path: string,
+  method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE' = 'GET',
+  data?: unknown,
+  download = false,
+): Promise<T> {
+  const token = getToken();
+  const headers = new Headers();
+  if (token) headers.set('Authorization', 'Bearer ' + token);
+  if (data !== undefined) headers.set('Content-Type', 'application/json');
+  const body = JSON.stringify(data);
+  const response = await fetch('/api' + path, { method, headers, body, cache: 'no-store' })
+    .catch(() => { throw networkError(); });
+
+  if (!response.ok) {
+    if (response.status === 401 && getToken() === token) {
+      setToken(null);
+      unauthorized?.();
+    }
+    const error: Partial<ApiError & { message: string }> | null = await response.json().catch(() => null);
+    throw new ApiRequestError(error?.error || error?.message || '请求失败 (' + response.status + ')',
+      response.status, error?.code);
+  }
+
+  try {
+    return (download ? await response.blob() : await response.json()) as T;
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new ApiRequestError('服务器返回格式异常', response.status);
+    throw networkError();
+  }
+}
+
+export const getAuthStatus = () => request<AuthStatusResponse>('/auth/status');
+
+export async function login(pin: string) {
+  const result = await request<LoginResponse>('/auth/login', 'POST', { pin } satisfies LoginRequest);
+  if (result.ok && result.token) setToken(result.token);
+  return result;
+}
+
+export const ingest = (req: IngestRequest) => request<IngestResponse>('/ingest', 'POST', req);
+
+export function listTransactions(query: ListTransactionsQuery = {}) {
+  const params = new URLSearchParams();
+  for (const [key, value] of Object.entries(query)) {
+    if (value !== undefined) params.set(key, String(value));
+  }
+  return request<ListTransactionsResponse>('/transactions' + (params.size ? '?' + params : ''));
+}
+
+const transactionPath = (id: string) => '/transactions/' + encodeURIComponent(id);
+const monthQuery = (month: string) => '?month=' + encodeURIComponent(month);
+const yearQuery = (year: string) => '?year=' + encodeURIComponent(year);
+
+export const createTransaction = (input: CreateTransactionInput) =>
+  request<TransactionDTO>('/transactions', 'POST', input);
+export const syncTransactions = (items: readonly CreateTransactionInput[]) =>
+  request<{ results: IngestItemResult[] }>('/transactions/sync', 'POST', { items });
+export const getTransaction = (id: string) => request<TransactionDTO>(transactionPath(id));
+export const updateTransaction = (id: string, input: UpdateTransactionInput) =>
+  request<TransactionDTO>(transactionPath(id), 'PATCH', input);
+export const deleteTransaction = (id: string) =>
+  request<{ ok: true }>(transactionPath(id), 'DELETE');
+export const getStats = (month: string) => request<StatsResponse>('/stats' + monthQuery(month));
+export const getYearlyStats = (year: string) => request<YearlyStatsResponse>('/stats/year' + yearQuery(year));
+export const getSubscriptions = () => request<{ items: SubscriptionAlert[] }>('/subscriptions');
+export const listRules = () => request<{ items: MerchantRuleDTO[] }>('/rules');
+export const deleteRule = (id: number) => request<{ ok: true }>('/rules/' + id, 'DELETE');
+export const getSettings = () => request<AppSettings>('/settings');
+export const updateSettings = (input: UpdateSettingsInput) =>
+  request<AppSettings>('/settings', 'PUT', input);
+export const chatAssistant = (req: AssistantChatRequest) =>
+  request<AssistantChatResponse>('/assistant/chat', 'POST', req);
+
+async function downloadCsv(path: string, filename: string): Promise<void> {
+  const blob = await request<Blob>(path, 'GET', undefined, true);
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  document.body.append(link);
+  try {
+    link.click();
+  } finally {
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  }
+}
+
+export const exportCsv = (month: string) =>
+  downloadCsv('/export' + monthQuery(month), 'ai-ledger-' + month + '.csv');
+
+export const exportYearCsv = (year: string) =>
+  downloadCsv('/export' + yearQuery(year), 'ai-ledger-' + year + '.csv');

@@ -1,0 +1,275 @@
+/**
+ * AI Ledger 前后端共享契约（第 1 期冻结）。
+ * 零依赖、纯类型；金额一律以「分」(integer cents) 传输。
+ * 时间一律为 ISO 8601 字符串（带时区偏移，如 2026-01-02T12:30:00+08:00）。
+ */
+
+export type ThemeId = 'apple' | 'fintech' | 'cream';
+export type TransactionType = 'expense' | 'income' | 'transfer' | 'refund';
+export type TransactionSource =
+  | 'shortcut_ocr'
+  | 'shortcut_applepay'
+  | 'shortcut_voice'
+  | 'manual'
+  | 'offline_sync';
+export type AIProviderId = 'auto' | 'gemini' | 'openai' | 'fallback';
+
+/** 交易记录（API 返回形态；布尔值已由数据库 0/1 转换） */
+export interface TransactionDTO {
+  id: string;
+  amountCents: number;
+  currency: string;
+  type: TransactionType;
+  /** 大类 id，如 food / transport，或自定义分类 id */
+  category: string;
+  subcategory: string;
+  merchant: string;
+  payment: string;
+  occurredAt: string;
+  remark: string;
+  source: TransactionSource;
+  /** 0~1，AI 分类置信度 */
+  confidence: number;
+  needsReview: boolean;
+  isAA: boolean;
+  aaSettled: boolean;
+  dedupKey: string | null;
+  rawSummary: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** 手动 / 离线同步创建交易 */
+export interface CreateTransactionInput {
+  /** 可选，离线同步时由客户端生成 UUID 以保证幂等 */
+  id?: string;
+  amountCents: number;
+  currency?: string;
+  type?: TransactionType;
+  category: string;
+  subcategory?: string;
+  merchant: string;
+  payment?: string;
+  occurredAt?: string;
+  remark?: string;
+  source?: TransactionSource;
+  confidence?: number;
+  needsReview?: boolean;
+  isAA?: boolean;
+  aaSettled?: boolean;
+  dedupKey?: string | null;
+  rawSummary?: string;
+}
+
+export type UpdateTransactionInput = Partial<Omit<CreateTransactionInput, 'id'>>;
+
+/** 快捷指令入口：POST /api/ingest */
+export interface IngestRequest {
+  /** OCR 全文 / Apple Pay 通知文本 / 语音转写文本 */
+  text: string;
+  source?: TransactionSource;
+  /** 快捷指令触发时间，缺省取服务器当前时间 */
+  capturedAt?: string;
+  /** 客户端时区，如 Asia/Shanghai，默认 Asia/Shanghai */
+  timezone?: string;
+  /** 为 true 时只解析不入库 */
+  dryRun?: boolean;
+  /** 额外提示（如当前所处的支付 App） */
+  hint?: string;
+}
+
+export interface IngestItemResult {
+  status: 'created' | 'duplicate' | 'needs_review' | 'skipped' | 'error';
+  transaction?: TransactionDTO;
+  /** 实际使用的解析方式 */
+  provider?: AIProviderId;
+  message?: string;
+}
+
+export interface IngestResponse {
+  ok: boolean;
+  results: IngestItemResult[];
+  /** 给快捷指令直接朗读/弹出的简短中文提示 */
+  summary: string;
+  /** 当日 AI 剩余次数 */
+  aiRemaining?: number;
+}
+
+export interface CategoryBreakdownItem {
+  category: string;
+  amountCents: number;
+  count: number;
+}
+
+export interface DailyTotalItem {
+  /** YYYY-MM-DD */
+  day: string;
+  expenseCents: number;
+  incomeCents: number;
+}
+
+export interface MonthlyTotalItem {
+  /** YYYY-MM */
+  month: string;
+  expenseCents: number;
+  incomeCents: number;
+  count: number;
+}
+
+export interface WeeklyTotalItem {
+  /** 周一起止展示标签，如 12/14–12/20 */
+  label: string;
+  /** 周一日期 YYYY-MM-DD */
+  weekStart: string;
+  expenseCents: number;
+  incomeCents: number;
+  count: number;
+}
+
+export interface TopMerchantItem {
+  merchant: string;
+  amountCents: number;
+  count: number;
+}
+
+/** GET /api/stats?month=YYYY-MM */
+export interface StatsResponse {
+  month: string;
+  expenseCents: number;
+  incomeCents: number;
+  balanceCents: number;
+  expenseCount: number;
+  avgDailyExpenseCents: number;
+  avgPerTxCents: number;
+  elapsedDays: number;
+  budgetCents: number;
+  budgetUsedRatio: number;
+  prevMonthExpenseCents: number;
+  thisWeekExpenseCents: number;
+  prevWeekExpenseCents: number;
+  thisWeekLabel: string;
+  prevWeekLabel: string;
+  weekly: WeeklyTotalItem[];
+  needsReviewCount: number;
+  aaPendingCents: number;
+  categories: CategoryBreakdownItem[];
+  daily: DailyTotalItem[];
+  topMerchants: TopMerchantItem[];
+  subscriptions: SubscriptionAlert[];
+}
+
+/** GET /api/stats/year?year=YYYY */
+export interface YearlyStatsResponse {
+  year: string;
+  expenseCents: number;
+  incomeCents: number;
+  balanceCents: number;
+  expenseCount: number;
+  avgMonthlyExpenseCents: number;
+  avgDailyExpenseCents: number;
+  avgPerTxCents: number;
+  elapsedDays: number;
+  activeMonths: number;
+  budgetCents: number;
+  budgetUsedRatio: number;
+  prevYearExpenseCents: number;
+  aaPendingCents: number;
+  categories: CategoryBreakdownItem[];
+  monthly: MonthlyTotalItem[];
+  topMerchants: TopMerchantItem[];
+}
+
+/** 订阅（周期性支出）提醒 */
+export interface SubscriptionAlert {
+  merchant: string;
+  amountCents: number;
+  /** 周期天数，如 30 / 365 */
+  periodDays: number;
+  lastChargedAt: string;
+  nextChargeAt: string;
+  daysUntilNext: number;
+}
+
+export interface AssistantChatRequest {
+  message: string;
+  /** 分析的月份 YYYY-MM，缺省当月 */
+  month?: string;
+  history?: Array<{ role: 'user' | 'assistant'; content: string }>;
+}
+
+export interface AssistantChatResponse {
+  reply: string;
+  provider: AIProviderId;
+  aiRemaining?: number;
+}
+
+export interface MerchantRuleDTO {
+  id: number;
+  merchantPattern: string;
+  category: string;
+  subcategory: string;
+  hitCount: number;
+  updatedAt: string;
+}
+
+export interface CustomCategory {
+  id: string;
+  name: string;
+  icon: string;
+  color: string;
+  subcategories: string[];
+}
+
+export interface AppSettings {
+  theme: ThemeId;
+  monthlyBudgetCents: number;
+  currency: string;
+  aiProvider: AIProviderId;
+  customCategories: CustomCategory[];
+}
+
+export type UpdateSettingsInput = Partial<AppSettings>;
+
+/** GET /api/auth/status */
+export interface AuthStatusResponse {
+  authenticated: boolean;
+  /** 服务端是否已配置 PIN */
+  pinConfigured: boolean;
+  /** 可用的 AI 提供方（取决于是否配置密钥） */
+  providers: { gemini: boolean; openai: boolean };
+}
+
+/** POST /api/auth/login */
+export interface LoginRequest {
+  pin: string;
+}
+
+export interface LoginResponse {
+  ok: boolean;
+  /** 会话令牌，前端以 Authorization: Bearer 携带 */
+  token?: string;
+  message?: string;
+}
+
+/** GET /api/transactions 查询参数 */
+export interface ListTransactionsQuery {
+  month?: string;
+  type?: TransactionType;
+  category?: string;
+  needsReview?: boolean;
+  q?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface ListTransactionsResponse {
+  items: TransactionDTO[];
+  total: number;
+}
+
+/** 统一错误响应 */
+export interface ApiError {
+  ok: false;
+  error: string;
+  code?: string;
+}

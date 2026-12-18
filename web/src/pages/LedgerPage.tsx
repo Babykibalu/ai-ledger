@@ -1,0 +1,334 @@
+import { useEffect, useRef, useState } from 'react';
+import { ChevronLeft, ChevronRight, Search, Sparkles, X } from 'lucide-react';
+import type { CustomCategory, StatsResponse, TransactionDTO, TransactionType } from '@shared/types';
+import { resolveCategory } from '@shared/categories';
+import { getStats, listTransactions, updateTransaction } from '../api/client';
+import { BudgetRing } from '../components/BudgetRing';
+import { MoneyDisplay } from '../components/MoneyDisplay';
+import { addMonths, formatMoney as money, groupByDate } from '../utils/format';
+import { resolveTransactionIcon } from '../utils/icons';
+
+export interface LedgerPageProps {
+  month: string;
+  onMonthChange: (month: string) => void;
+  customCategories: readonly CustomCategory[];
+  budgetCents: number;
+  offlineQueue: readonly unknown[] | number;
+  isOnline: boolean;
+  syncing: boolean;
+  onSyncNow: () => void;
+  onOpenQuickAdd: () => void;
+  onSelectTransaction: (tx: TransactionDTO) => void;
+  refreshKey: number;
+  onDataChanged: () => void;
+  onToast: (message: string) => void;
+}
+
+const types: Record<TransactionType | '', string> = {
+  '': '全部',
+  expense: '支出',
+  income: '收入',
+  refund: '退款',
+  transfer: '转账',
+};
+
+function formatMonthTitle(month: string): string {
+  const [y, m] = month.split('-');
+  return `${y} 年 ${Number(m)} 月`;
+}
+
+function formatClock(iso: string): string {
+  const match = /T(\d{2}:\d{2})/.exec(iso);
+  return match ? match[1]! : '';
+}
+
+export function LedgerPage(props: LedgerPageProps) {
+  const { month, onMonthChange, customCategories, budgetCents: budget, offlineQueue,
+    isOnline, syncing, refreshKey, onToast } = props;
+  const pending = typeof offlineQueue === 'number' ? offlineQueue : offlineQueue.length;
+  const [stats, setStats] = useState<StatsResponse>();
+  const [reviews, setReviews] = useState<TransactionDTO[]>([]);
+  const [saving, setSaving] = useState('');
+  const [q, setQ] = useState('');
+  const [type, setType] = useState<TransactionType | ''>('');
+  const [items, setItems] = useState<TransactionDTO[]>([]);
+  const [total, setTotal] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const [failed, setFailed] = useState(false);
+  const toast = useRef(onToast);
+  useEffect(() => { toast.current = onToast; }, [onToast]);
+
+  useEffect(() => {
+    let active = true;
+    if (!isOnline) return;
+    getStats(month).then(data => { if (active) setStats(data); })
+      .catch(() => { if (active) toast.current('预算数据加载失败，请稍后重试'); });
+    listTransactions({ needsReview: true, limit: 20 }).then(data => {
+      if (active) setReviews(data.items);
+    }).catch(() => { if (active) toast.current('待审核流水加载失败'); });
+    return () => { active = false; };
+  }, [month, refreshKey, isOnline, retry]);
+
+  const version = useRef(0);
+  async function load(offset: number, request: number) {
+    setBusy(true);
+    setFailed(false);
+    try {
+      const data = await listTransactions({ month, type: type || undefined,
+        q: q.trim() || undefined, limit: 30, offset });
+      if (request !== version.current) return;
+      setItems(old => offset ? old.concat(data.items) : data.items);
+      setTotal(data.total);
+    } catch {
+      if (request === version.current) {
+        setFailed(true);
+        toast.current('流水加载失败，请检查网络后重试');
+      }
+    } finally {
+      if (request === version.current) setBusy(false);
+    }
+  }
+
+  useEffect(() => {
+    const request = ++version.current;
+    setItems([]);
+    setTotal(0);
+    setFailed(false);
+    setBusy(isOnline);
+    const timer = window.setTimeout(() => {
+      if (isOnline) void load(0, request);
+    }, q ? 250 : 0);
+    return () => { version.current++; window.clearTimeout(timer); };
+  }, [month, type, q, refreshKey, retry, isOnline]);
+
+  async function confirmCategory(id: string, category: string) {
+    setSaving(id);
+    try {
+      await updateTransaction(id, { category });
+      setReviews(old => old.filter(tx => tx.id !== id));
+      setRetry(n => n + 1);
+      props.onDataChanged();
+      onToast('已确认分类并记住该商户');
+    } catch {
+      onToast('确认失败，请检查网络后重试');
+    } finally {
+      setSaving('');
+    }
+  }
+
+  const summary = stats?.month === month ? stats : undefined;
+  const expense = summary?.expenseCents ?? 0;
+  const show = (value: number) => summary ? money(value) : '—';
+  const budgetRatio = budget > 0 ? expense / budget : 0;
+  const overBudget = budget > 0 && expense > budget;
+  const hasFilter = Boolean(q.trim() || type);
+
+  function renderRow(tx: TransactionDTO) {
+    const cat = resolveCategory(tx.category, customCategories);
+    const icon = resolveTransactionIcon(tx, cat.icon);
+    const clock = formatClock(tx.occurredAt);
+    const amountColor = tx.type === 'income' || tx.type === 'refund'
+      ? 'text-[var(--positive)]'
+      : tx.type === 'transfer' ? 'text-muted' : 'text-ink';
+    const prefix = tx.type === 'expense' ? '−' : tx.type === 'transfer' ? '' : '+';
+    const showPayment = tx.payment && tx.payment !== '其他';
+
+    return <button type="button"
+      className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--card-soft)]/70"
+      onClick={() => props.onSelectTransaction(tx)}>
+      <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl text-lg"
+        style={{ backgroundColor: `${cat.color}18`, border: `1px solid ${cat.color}26` }}
+        aria-hidden="true">{icon}</span>
+      <span className="min-w-0 flex-1 space-y-0.5">
+        <span className="flex items-center gap-1.5">
+          <strong className="truncate text-[15px] font-medium text-ink">
+            {tx.merchant || tx.remark || cat.name}
+          </strong>
+          {tx.isAA && <span className="shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-accent">
+            {tx.aaSettled ? 'AA 已结' : 'AA 待收'}
+          </span>}
+        </span>
+        <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
+          <span className="truncate">{tx.subcategory ? `${cat.name} / ${tx.subcategory}` : cat.name}</span>
+          {showPayment && <span className="rounded-md bg-[var(--card-soft)] px-1.5 py-0.5 text-[11px]">{tx.payment}</span>}
+          {tx.remark && tx.remark !== tx.merchant && <span className="truncate">{tx.remark}</span>}
+        </span>
+      </span>
+      <span className="shrink-0 text-right">
+        <MoneyDisplay cents={tx.amountCents} currency={tx.currency} prefix={prefix}
+          className={'text-[15px] font-semibold ' + amountColor}
+          decimalClassName="text-[0.76em] font-medium opacity-70" />
+        {clock && <small className="block text-[11px] text-muted">{clock}</small>}
+      </span>
+    </button>;
+  }
+
+  return <div className="space-y-4 text-sm">
+    <header className="flex items-center justify-between gap-2">
+      <div className="flex items-center gap-2">
+        <button type="button" className="btn-icon" aria-label="上个月"
+          onClick={() => onMonthChange(addMonths(month, -1))}>
+          <ChevronLeft size={17} aria-hidden="true" />
+        </button>
+        <h1 className="min-w-[116px] text-center text-xl font-semibold tracking-tight">
+          {formatMonthTitle(month)}
+        </h1>
+        <button type="button" className="btn-icon" aria-label="下个月"
+          onClick={() => onMonthChange(addMonths(month, 1))}>
+          <ChevronRight size={17} aria-hidden="true" />
+        </button>
+      </div>
+      <button type="button"
+        className="inline-flex items-center gap-1.5 rounded-full border border-line bg-card px-3.5 py-1.5 text-xs font-semibold text-accent shadow-card transition-colors hover:border-accent"
+        onClick={() => props.onOpenQuickAdd()}>
+        <Sparkles size={13} aria-hidden="true" />
+        <span>AI 记一笔</span>
+      </button>
+    </header>
+
+    {(!isOnline || pending > 0 || syncing) && <div role="status" aria-live="polite"
+      className="card flex items-center justify-between gap-3 !py-3">
+      <div className="flex items-center gap-2 text-xs font-medium">
+        <span className={'size-2 rounded-full ' + (isOnline ? 'bg-amber-500' : 'bg-[var(--danger)]')} aria-hidden="true" />
+        <span>{isOnline ? `有 ${pending} 笔离线记录等待同步` : `当前离线，已暂存 ${pending} 笔`}</span>
+      </div>
+      {isOnline && pending > 0 && <button type="button" className="text-xs font-semibold text-accent hover:underline"
+        disabled={syncing} onClick={() => props.onSyncNow()}>
+        {syncing ? '同步中…' : '立即同步'}
+      </button>}
+    </div>}
+
+    <section className="statement-card space-y-4" aria-label="本月账单概览">
+      <div className="flex items-center justify-between gap-4">
+        <div className="min-w-0 space-y-1.5">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-medium" style={{ color: 'var(--statement-sub)' }}>本月净支出</span>
+            {summary && <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+              style={{ background: 'var(--statement-pill-bg)', color: 'var(--statement-pill-text)' }}>
+              {summary.expenseCount} 笔
+            </span>}
+          </div>
+          {summary ? <MoneyDisplay cents={expense} className="text-[38px] font-bold leading-none sm:text-[42px]" />
+            : <strong className="num-display block text-[38px] font-bold leading-none">—</strong>}
+          <p className="text-xs" style={{ color: 'var(--statement-sub)' }}>
+            {budget > 0
+              ? overBudget
+                ? `月预算 ${money(budget)}，已超支 ${show(expense - budget)}`
+                : `月预算 ${money(budget)}，剩余 ${show(budget - expense)}`
+              : '未设置月预算，可在设置页配置'}
+          </p>
+        </div>
+
+        {budget > 0 && <BudgetRing ratio={budgetRatio} over={overBudget} size={76} />}
+      </div>
+
+      <div className="statement-divider grid grid-cols-4 gap-2 border-t pt-3.5">
+        {[
+          ['日均', summary?.avgDailyExpenseCents ?? 0],
+          ['单均', summary?.avgPerTxCents ?? 0],
+          ['收入', summary?.incomeCents ?? 0],
+          ['结余', summary?.balanceCents ?? 0],
+        ].map(([label, value]) => <div key={String(label)} className="min-w-0">
+          <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>{label}</small>
+          <b className="num-inline mt-0.5 block truncate text-xs font-semibold sm:text-[13px]">{show(Number(value))}</b>
+        </div>)}
+      </div>
+    </section>
+
+    {reviews.length > 0 && <div className="space-y-2">
+      <div className="section-kicker flex items-center justify-between">
+        <span>待确认分类（全部月份）</span>
+        <span className="text-[var(--danger)]">{reviews.length} 笔</span>
+      </div>
+      <section className="card ledger-divider !p-0 overflow-hidden" aria-label="待审核流水">
+        {reviews.map(tx => <div key={tx.id} className="pb-3">
+          {renderRow(tx)}
+          <div className="flex flex-wrap gap-1.5 px-4">
+            {[...new Set([tx.category, 'food', 'transport', 'shopping', 'sub'])]
+              .filter(id => id && id !== 'other')
+              .slice(0, 4)
+              .map(id => <button key={id} type="button" disabled={!isOnline || !!saving}
+                className="rounded-full border border-line bg-[var(--accent-soft)] px-3 py-1 text-xs font-medium text-accent transition-colors hover:border-accent"
+                onClick={() => confirmCategory(tx.id, id)}>
+                确认为{resolveCategory(id, customCategories).name}
+              </button>)}
+          </div>
+        </div>)}
+      </section>
+    </div>}
+
+    <div className="space-y-2">
+      <div className="relative">
+        <Search size={15} aria-hidden="true"
+          className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted" />
+        <input type="search" name="q" autoComplete="off" spellCheck={false}
+          aria-label="搜索流水" placeholder="搜索商户、备注或细项…" value={q}
+          onChange={e => setQ(e.target.value)}
+          className="w-full rounded-full border border-line bg-card py-2 pl-9 pr-9 text-sm shadow-card transition-colors focus:border-accent" />
+        {q && <button type="button" aria-label="清空搜索"
+          className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-muted hover:bg-[var(--card-soft)] hover:text-ink"
+          onClick={() => setQ('')}>
+          <X size={14} aria-hidden="true" />
+        </button>}
+      </div>
+
+      <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" role="group" aria-label="按流水类型筛选">
+        {(Object.keys(types) as (TransactionType | '')[]).map(key => {
+          const active = type === key;
+          return <button key={key} type="button" aria-pressed={active} onClick={() => setType(key)}
+            className={'shrink-0 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ' +
+              (active
+                ? 'border-accent bg-accent text-white'
+                : 'border-line bg-card text-muted hover:border-[var(--border-strong)] hover:text-ink')}>
+            {types[key]}
+          </button>;
+        })}
+      </div>
+    </div>
+
+    <div className="space-y-4">
+      {groupByDate(items).map(group => {
+        const dayExpense = group.items.reduce((sum, tx) =>
+          sum + (tx.type === 'expense' ? tx.amountCents : tx.type === 'refund' ? -tx.amountCents : 0), 0);
+        const dayIncome = group.items.reduce((sum, tx) => sum + (tx.type === 'income' ? tx.amountCents : 0), 0);
+        return <section className="list-section space-y-1.5" key={group.date}>
+          <div className="section-kicker flex items-baseline justify-between gap-2">
+            <h2 className="font-sans text-xs font-semibold text-muted">{group.label}</h2>
+            <div className="num-inline flex items-center gap-3 text-xs font-medium text-muted">
+              {dayIncome > 0 && <span className="text-[var(--positive)]">收 {money(dayIncome)}</span>}
+              {dayExpense > 0 && <span>支 {money(dayExpense)}</span>}
+            </div>
+          </div>
+          <div className="card ledger-divider !p-0 overflow-hidden">
+            {group.items.map(tx => <div key={tx.id}>{renderRow(tx)}</div>)}
+          </div>
+        </section>;
+      })}
+    </div>
+
+    {busy ? <p role="status" className="py-6 text-center text-xs text-muted">正在加载流水…</p>
+      : failed ? <div className="card space-y-3 text-center">
+        <p className="text-muted">流水列表未能加载</p>
+        <button type="button" className="btn-secondary" onClick={() => load(items.length, version.current)}>
+          重新加载
+        </button>
+      </div>
+      : items.length < total ? <button type="button" className="btn-secondary w-full"
+        onClick={() => load(items.length, version.current)}>
+        加载更多（已显示 {items.length} / {total} 笔）
+      </button>
+      : !items.length && <div className="card space-y-3 py-8 text-center">
+        <p className="text-muted">
+          {!isOnline ? '当前处于离线状态，联网后可查看历史流水' : hasFilter ? '没有找到符合条件的流水' : '这个月还没有记账记录'}
+        </p>
+        {hasFilter ? <button type="button" className="btn-secondary" onClick={() => { setQ(''); setType(''); }}>
+          清除筛选条件
+        </button> : <button type="button" className="btn-primary" onClick={() => props.onOpenQuickAdd()}>
+          记下第一笔
+        </button>}
+      </div>}
+  </div>;
+}
+
+export default LedgerPage;

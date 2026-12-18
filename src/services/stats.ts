@@ -1,0 +1,133 @@
+import type {
+  AppSettings,
+  MonthlyTotalItem,
+  StatsResponse,
+  SubscriptionAlert,
+  WeeklyTotalItem,
+  YearlyStatsResponse,
+} from '../../shared/types';
+import {
+  dailyInRange,
+  expensesSince,
+  monthAggregates,
+  monthExpenseCents,
+  needsReviewCount,
+  yearAggregates,
+  yearExpenseCents,
+} from '../db/transactions';
+import { getSettings } from '../db/settings';
+import {
+  DAY_MS,
+  elapsedDaysInMonth,
+  elapsedDaysInYear,
+  recentWeekRanges,
+  shiftMonth,
+  toShanghaiIso,
+} from '../utils/time';
+import { detectSubscriptions } from './subscriptions';
+
+export async function computeSubscriptions(db: D1Database, now: Date = new Date()): Promise<SubscriptionAlert[]> {
+  const since = toShanghaiIso(new Date(now.getTime() - 800 * DAY_MS));
+  return detectSubscriptions(await expensesSince(db, since), now);
+}
+
+export async function computeStats(
+  db: D1Database,
+  month: string,
+  settings?: AppSettings,
+  now: Date = new Date(),
+): Promise<StatsResponse> {
+  const s = settings ?? (await getSettings(db));
+  const weekWindows = recentWeekRanges(8, now);
+  const weekSpanStart = weekWindows[0]!.start;
+  const weekSpanEnd = weekWindows[weekWindows.length - 1]!.end;
+  const [agg, prev, review, subs, weekDays] = await Promise.all([
+    monthAggregates(db, month),
+    monthExpenseCents(db, shiftMonth(month, -1)),
+    needsReviewCount(db),
+    computeSubscriptions(db, now),
+    dailyInRange(db, weekSpanStart, weekSpanEnd),
+  ]);
+  const weekly: WeeklyTotalItem[] = weekWindows.map((w) => {
+    let expenseCents = 0;
+    let incomeCents = 0;
+    let count = 0;
+    for (const d of weekDays) {
+      if (d.day >= w.weekStart && d.day < w.nextWeekStart) {
+        expenseCents += d.expenseCents;
+        incomeCents += d.incomeCents;
+        count += d.count;
+      }
+    }
+    return { label: w.label, weekStart: w.weekStart, expenseCents, incomeCents, count };
+  });
+  const thisWeek = weekly[weekly.length - 1]!;
+  const prevWeek = weekly[weekly.length - 2]!;
+  const elapsedDays = elapsedDaysInMonth(month, now);
+  const budget = s.monthlyBudgetCents;
+  return {
+    month,
+    expenseCents: agg.expenseCents,
+    incomeCents: agg.incomeCents,
+    balanceCents: agg.incomeCents - agg.expenseCents,
+    expenseCount: agg.expenseCount,
+    avgDailyExpenseCents: elapsedDays > 0 ? Math.round(agg.expenseCents / elapsedDays) : 0,
+    avgPerTxCents: agg.expenseCount > 0 ? Math.round(agg.expenseCents / agg.expenseCount) : 0,
+    elapsedDays,
+    budgetCents: budget,
+    budgetUsedRatio: budget > 0 ? Math.round((agg.expenseCents / budget) * 10000) / 10000 : 0,
+    prevMonthExpenseCents: prev,
+    thisWeekExpenseCents: thisWeek.expenseCents,
+    prevWeekExpenseCents: prevWeek.expenseCents,
+    thisWeekLabel: thisWeek.label,
+    prevWeekLabel: prevWeek.label,
+    weekly,
+    needsReviewCount: review,
+    aaPendingCents: agg.aaPendingCents,
+    categories: agg.categories,
+    daily: agg.daily,
+    topMerchants: agg.topMerchants,
+    subscriptions: subs,
+  };
+}
+
+export async function computeYearlyStats(
+  db: D1Database,
+  year: string,
+  settings?: AppSettings,
+  now: Date = new Date(),
+): Promise<YearlyStatsResponse> {
+  const s = settings ?? (await getSettings(db));
+  const prevYear = String(Number(year) - 1).padStart(4, '0');
+  const [agg, prev] = await Promise.all([
+    yearAggregates(db, year),
+    yearExpenseCents(db, prevYear),
+  ]);
+  const byMonth = new Map(agg.monthly.map((m) => [m.month, m]));
+  const monthly: MonthlyTotalItem[] = Array.from({ length: 12 }, (_, idx) => {
+    const key = `${year}-${String(idx + 1).padStart(2, '0')}`;
+    return byMonth.get(key) ?? { month: key, expenseCents: 0, incomeCents: 0, count: 0 };
+  });
+  const activeMonths = monthly.filter((m) => m.expenseCents > 0).length;
+  const elapsedDays = elapsedDaysInYear(year, now);
+  const budgetCents = s.monthlyBudgetCents * 12;
+  return {
+    year,
+    expenseCents: agg.expenseCents,
+    incomeCents: agg.incomeCents,
+    balanceCents: agg.incomeCents - agg.expenseCents,
+    expenseCount: agg.expenseCount,
+    avgMonthlyExpenseCents: activeMonths > 0 ? Math.round(agg.expenseCents / activeMonths) : 0,
+    avgDailyExpenseCents: elapsedDays > 0 ? Math.round(agg.expenseCents / elapsedDays) : 0,
+    avgPerTxCents: agg.expenseCount > 0 ? Math.round(agg.expenseCents / agg.expenseCount) : 0,
+    elapsedDays,
+    activeMonths,
+    budgetCents,
+    budgetUsedRatio: budgetCents > 0 ? Math.round((agg.expenseCents / budgetCents) * 10000) / 10000 : 0,
+    prevYearExpenseCents: prev,
+    aaPendingCents: agg.aaPendingCents,
+    categories: agg.categories,
+    monthly,
+    topMerchants: agg.topMerchants,
+  };
+}
