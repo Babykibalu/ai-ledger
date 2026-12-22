@@ -89,6 +89,8 @@ export async function normalizeCreateInput(
     needsReview: bool(i.needsReview, 'needsReview') ?? false,
     isAA: bool(i.isAA, 'isAA') ?? false,
     aaSettled: bool(i.aaSettled, 'aaSettled') ?? false,
+    isReimbursable: bool(i.isReimbursable, 'isReimbursable') ?? false,
+    reimburseSettled: bool(i.reimburseSettled, 'reimburseSettled') ?? false,
     dedupKey,
     rawSummary: str(i.rawSummary, 500) ?? '',
   };
@@ -117,6 +119,8 @@ export function normalizeUpdateInput(raw: Record<string, unknown>, custom: Custo
   if (i.needsReview !== undefined) out.needsReview = bool(i.needsReview, 'needsReview');
   if (i.isAA !== undefined) out.isAA = bool(i.isAA, 'isAA');
   if (i.aaSettled !== undefined) out.aaSettled = bool(i.aaSettled, 'aaSettled');
+  if (i.isReimbursable !== undefined) out.isReimbursable = bool(i.isReimbursable, 'isReimbursable');
+  if (i.reimburseSettled !== undefined) out.reimburseSettled = bool(i.reimburseSettled, 'reimburseSettled');
   if (i.dedupKey !== undefined) out.dedupKey = i.dedupKey === null ? null : (str(i.dedupKey, 80) ?? null);
   if (i.rawSummary !== undefined) out.rawSummary = str(i.rawSummary, 500) ?? '';
   return out;

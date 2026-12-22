@@ -74,9 +74,9 @@ reportRoutes.get('/export', requireAuth, async (c) => {
   const items = await transactionsInRange(c.env.DB, start, end);
   const rows = items.map((t) => [
     t.occurredAt, t.type, t.amountCents, t.currency, t.category, t.subcategory,
-    t.merchant, t.payment, t.remark, t.source, +t.needsReview, +t.isAA, +t.aaSettled,
+    t.merchant, t.payment, t.remark, t.source, +t.needsReview, +t.isAA, +t.aaSettled, +t.isReimbursable, +t.reimburseSettled,
   ].map(csvCell).join(','));
-  rows.unshift('时间,类型,金额(分),币种,分类,子分类,商户,支付方式,备注,来源,待审核,AA,已结清');
+  rows.unshift('时间,类型,金额(分),币种,分类,子分类,商户,支付方式,备注,来源,待审核,AA,已结清,可报销,已报销');
   return c.body('\uFEFF' + rows.join('\r\n') + '\r\n', 200, {
     'Content-Type': 'text/csv; charset=utf-8',
     'Content-Disposition': 'attachment; filename="ledger-' + label + '.csv"',

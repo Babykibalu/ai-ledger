@@ -54,6 +54,7 @@ export function coerceParsedOutput(raw: unknown, ctx: ParseContext): ParsedTrans
       remark: typeof o.remark === 'string' ? o.remark.trim().slice(0, 200) : '',
       confidence: clamp01(o.confidence, 0.7),
       isAA: o.isAA === true,
+      isReimbursable: type === 'expense' && o.isReimbursable === true,
     });
   }
   return out;

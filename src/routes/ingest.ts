@@ -59,6 +59,8 @@ ingestRoutes.post('/', requireAuth, async (c) => {
       needsReview: it.needsReview,
       isAA: it.isAA,
       aaSettled: false,
+      isReimbursable: it.isReimbursable,
+      reimburseSettled: false,
       dedupKey,
       rawSummary: text.slice(0, 300),
     };
@@ -111,8 +113,8 @@ const TYPE_LABEL: Record<string, string> = { expense: '', income: '收入', tran
 
 function describe(t: TransactionDTO, custom: Parameters<typeof categoryName>[1]): string {
   const label = TYPE_LABEL[t.type] ? `${TYPE_LABEL[t.type]} ` : '';
-  const aa = t.isAA ? '·AA' : '';
-  return `${label}${t.merchant} ¥${formatYuan(t.amountCents)}（${categoryName(t.category, custom)}${aa}）`;
+  const tags = [t.isAA ? 'AA' : '', t.isReimbursable ? '可报销' : ''].filter(Boolean).join('·');
+  return `${label}${t.merchant} ¥${formatYuan(t.amountCents)}（${categoryName(t.category, custom)}${tags ? `·${tags}` : ''}）`;
 }
 
 /** 给快捷指令朗读/弹窗的简短中文 */

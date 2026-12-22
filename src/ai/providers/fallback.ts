@@ -16,7 +16,9 @@ import { cleanMerchantName, parseDateTime } from '../sanitize';
 
 // ───────────────────────── 关键词 ─────────────────────────
 const REFUND_RE = /退款|已退款|退回|退货|退费/;
-const INCOME_RE = /已收款|收款成功|已收钱|已存入|入账|到账|工资|奖金|报销|收到|收入|红包收/;
+const REIMBURSE_INCOME_RE = /报销到账|报销收款|收到报销|报销款|报销已打|报销入账/;
+const REIMBURSE_RE = /可报销|待报销|要报销|公司报销|发票报销|出差报销|走报销|申请报销|出差|公费|公司垫付/;
+const INCOME_RE = /已收款|收款成功|已收钱|已存入|入账|到账|工资|奖金|报销到账|报销收款|收到报销|报销款|收到|收入|红包收/;
 const TRANSFER_RE = /信用卡还款|还信用卡|还款|还花呗|还白条|转账|转给|转入|转出|提现|充值到|余额宝/;
 const AA_RE = /(?<![a-z])aa(?![a-z])|aa制|平摊|均摊|分摊|人均|垫付/i;
 const OCR_HINT_RE =
@@ -216,6 +218,7 @@ export function parseOcr(ctx: ParseContext): ParsedTransaction[] {
   const type = detectType(ctx.text, amount.sign);
   const merchant = cleanMerchantName(rawMerchant);
   const isAA = AA_RE.test(ctx.text);
+  const isReimbursable = type === 'expense' && (REIMBURSE_RE.test(ctx.text) || (/报销/.test(ctx.text) && !REIMBURSE_INCOME_RE.test(ctx.text)));
 
   let guess = guessCategory(merchant, ctx.text, occurredAt, ctx.rules);
   if (type === 'transfer' && !guess.ruleId) guess = { category: 'other', subcategory: '其他', confidence: 0.85 };
@@ -235,6 +238,7 @@ export function parseOcr(ctx: ParseContext): ParsedTransaction[] {
       remark: isAA ? aaRemark(ctx.text) : '',
       confidence: Math.min(amountConf, merchantConf, guess.confidence),
       isAA,
+      isReimbursable,
     },
   ];
 }
@@ -300,7 +304,10 @@ const LEAD_FILLER_RE = /^(今天|昨天|前天|刚才|刚刚|早上|上午|中�
 const TRAIL_FILLER_RE = /(花了|付了|用了|一共|总共|共计|共|花|付|了|是|大概|左右|钱)+$/;
 
 function cleanVoiceDesc(s: string): string {
-  let d = s.replace(/(?<![a-z])aa制?(?![a-z])/gi, '').replace(/[，,。.!！?？\s]+/g, '');
+  let d = s
+    .replace(/(?<![a-z])aa制?(?![a-z])/gi, '')
+    .replace(/可报销|待报销|要报销|走报销|申请报销|公司报销|发票报销|出差报销/g, '')
+    .replace(/[，,。.!！?？\s]+/g, '');
   d = d.replace(/花了|付了/g, '');
   for (let i = 0; i < 3; i++) d = d.replace(LEAD_FILLER_RE, '').replace(TRAIL_FILLER_RE, '');
   return d.slice(0, 30);
@@ -328,13 +335,20 @@ export function parseVoice(ctx: ParseContext): ParsedTransaction[] {
     pending = '';
     out.push(buildVoiceItem(ctx, amt.cents, desc, full, occurredAt));
   }
-  // 尾部无金额的补充说明（如「…，大家AA」）并入最后一笔
+  // 尾部无金额的补充说明（如「…，大家AA」「…，可报销」）并入最后一笔
   if (pending && out.length) {
     const last = out[out.length - 1]!;
+    let handled = false;
     if (AA_RE.test(pending)) {
       last.isAA = true;
       last.remark = aaRemark(pending);
-    } else if (!last.remark) last.remark = pending.slice(0, 100);
+      handled = true;
+    }
+    if (last.type === 'expense' && (REIMBURSE_RE.test(pending) || (/报销/.test(pending) && !REIMBURSE_INCOME_RE.test(pending)))) {
+      last.isReimbursable = true;
+      handled = true;
+    }
+    if (!handled && !last.remark) last.remark = pending.slice(0, 100);
   }
   return out;
 }
@@ -342,13 +356,14 @@ export function parseVoice(ctx: ParseContext): ParsedTransaction[] {
 function buildVoiceItem(ctx: ParseContext, cents: number, desc: string, segText: string, occurredAt: string): ParsedTransaction {
   let type: TransactionType = 'expense';
   if (REFUND_RE.test(segText)) type = 'refund';
-  else if (/工资|奖金|报销|收到|收入|到账|红包收/.test(segText)) type = 'income';
+  else if (/工资|奖金|报销到账|报销收款|收到报销|报销款|报销入账|收到|收入|到账|红包收/.test(segText)) type = 'income';
   else if (/还信用卡|信用卡还款|还款|还花呗|还白条|转账|转给|提现|存入/.test(segText)) type = 'transfer';
 
   let guess = guessCategory(desc, segText, occurredAt, ctx.rules);
   if (type === 'transfer' && !guess.ruleId) guess = { category: 'other', subcategory: '其他', confidence: 0.85 };
   if (type === 'income' && !guess.ruleId && guess.confidence < 0.85) guess = { category: 'other', subcategory: '其他', confidence: 0.8 };
   const isAA = AA_RE.test(segText);
+  const isReimbursable = type === 'expense' && (REIMBURSE_RE.test(segText) || (/报销/.test(segText) && !REIMBURSE_INCOME_RE.test(segText)));
   const merchant = cleanMerchantName(desc || (guess.subcategory && guess.subcategory !== '未分类' ? guess.subcategory : '语音记账'));
   return {
     amountCents: cents,
@@ -361,6 +376,7 @@ function buildVoiceItem(ctx: ParseContext, cents: number, desc: string, segText:
     remark: isAA ? aaRemark(segText) : '',
     confidence: Math.min(0.9, guess.confidence),
     isAA,
+    isReimbursable,
   };
 }
 
@@ -416,6 +432,7 @@ export function localChatReply(ctx: ChatContext): string {
   }
   if (/审核|确认|待处理/.test(q)) parts.push(`目前有 ${s.needsReviewCount} 笔账单待审核确认。`);
   if (/aa|AA|垫付|待收/.test(q)) parts.push(`本月 AA 待收 ${y(s.aaPendingCents)}。`);
+  if (/报销/.test(q)) parts.push(`本月待报销 ${y(s.reimbursePendingCents)}（${s.reimbursePendingCount} 笔）。`);
 
   if (!parts.length) {
     parts.push(`${s.month} 支出 ${y(s.expenseCents)}，收入 ${y(s.incomeCents)}，结余 ${y(s.balanceCents)}。`);

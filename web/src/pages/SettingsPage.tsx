@@ -57,12 +57,13 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
 
   useEffect(() => setBudget(centsToYuan(settings.monthlyBudgetCents)), [settings.monthlyBudgetCents]);
   useEffect(() => {
+    if (!isOnline) return;
     let active = true;
     setFailed(false);
     listRules().then(({ items }) => { if (active) setRules(items); })
       .catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [retry]);
+  }, [retry, isOnline]);
 
   async function save(input: UpdateSettingsInput, doneToast = '设置已保存') {
     setSaving(true);
@@ -273,7 +274,8 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
 
       <section className={panel}>
         <h3 className="font-sans text-sm font-semibold">私有商户记忆规则</h3>
-        {failed ? <div className="space-y-2">
+        {!isOnline ? <p className="text-xs text-muted">离线模式下暂不加载云端商户规则，连网后可查看与管理。</p>
+          : failed ? <div className="space-y-2">
           <p className="text-xs text-muted">商户规则未能加载</p>
           <button type="button" className="btn-secondary text-xs" onClick={() => setRetry(n => n + 1)}>重新加载</button>
         </div>
@@ -311,8 +313,10 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
             <span>{isOnline ? '网络在线' : '当前离线'}，待同步 {offlineQueue.length} 笔</span>
           </div>
           <button type="button" className="btn-primary !py-2 text-xs"
-            disabled={!isOnline || syncing || !offlineQueue.length}
-            onClick={() => onSyncNow()}>{syncing ? '同步中…' : '立即同步'}</button>
+            disabled={syncing || (isOnline && !offlineQueue.length)}
+            onClick={() => onSyncNow()}>
+            {syncing ? (isOnline ? '同步中…' : '连线中…') : (isOnline ? '立即同步' : '重连并同步')}
+          </button>
         </div>
         {offlineQueue.length > 0 && <div className="ledger-divider">
           {offlineQueue.map(item => <div key={item.id} className={row + ' py-2 first:pt-0 last:pb-0'}>

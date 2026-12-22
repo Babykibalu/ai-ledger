@@ -33,6 +33,8 @@ export interface TransactionDTO {
   needsReview: boolean;
   isAA: boolean;
   aaSettled: boolean;
+  isReimbursable: boolean;
+  reimburseSettled: boolean;
   dedupKey: string | null;
   rawSummary: string;
   createdAt: string;
@@ -57,6 +59,8 @@ export interface CreateTransactionInput {
   needsReview?: boolean;
   isAA?: boolean;
   aaSettled?: boolean;
+  isReimbursable?: boolean;
+  reimburseSettled?: boolean;
   dedupKey?: string | null;
   rawSummary?: string;
 }
@@ -152,6 +156,8 @@ export interface StatsResponse {
   weekly: WeeklyTotalItem[];
   needsReviewCount: number;
   aaPendingCents: number;
+  reimbursePendingCents: number;
+  reimbursePendingCount: number;
   categories: CategoryBreakdownItem[];
   daily: DailyTotalItem[];
   topMerchants: TopMerchantItem[];
@@ -174,6 +180,8 @@ export interface YearlyStatsResponse {
   budgetUsedRatio: number;
   prevYearExpenseCents: number;
   aaPendingCents: number;
+  reimbursePendingCents: number;
+  reimbursePendingCount: number;
   categories: CategoryBreakdownItem[];
   monthly: MonthlyTotalItem[];
   topMerchants: TopMerchantItem[];
@@ -257,6 +265,7 @@ export interface ListTransactionsQuery {
   type?: TransactionType;
   category?: string;
   needsReview?: boolean;
+  reimbursable?: 'pending' | 'settled' | 'all';
   q?: string;
   limit?: number;
   offset?: number;

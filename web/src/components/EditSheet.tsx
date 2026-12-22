@@ -27,7 +27,7 @@ export function Sheet({ title, onClose, busy, children }: {
   return <dialog ref={ref} aria-label={title}
     onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}
     onClick={e => { if (!busy && e.target === e.currentTarget) onClose(); }}
-    className="animate-drawer fixed inset-x-0 bottom-0 top-auto mx-auto max-h-[92dvh] w-full max-w-xl overflow-y-auto overscroll-contain rounded-t-[28px] border-t border-line bg-card text-ink shadow-2xl backdrop:bg-black/45 backdrop:backdrop-blur-xs">
+    className="animate-drawer fixed inset-x-0 bottom-0 top-auto mx-auto max-h-[92dvh] w-full max-w-[440px] overflow-y-auto overscroll-contain rounded-t-[28px] border-t border-line bg-card text-ink shadow-2xl backdrop:bg-black/45 backdrop:backdrop-blur-xs">
     <div className="space-y-4 px-5 pt-3 pb-[calc(var(--safe-bottom)+24px)]">
       <div className="mx-auto h-1 w-10 rounded-full bg-[var(--bar-track)]" aria-hidden="true" />
       <header className="flex items-center justify-between gap-2">
@@ -53,6 +53,8 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
   const [bankCards, setBankCards] = useState<string[]>(() => loadBankCards());
   const [newCard, setNewCard] = useState('');
   const [aa, setAA] = useState(t?.isAA ?? false);
+  const [reimbursable, setReimbursable] = useState(t?.isReimbursable ?? false);
+  const [reimburseSettled, setReimburseSettled] = useState(t?.reimburseSettled ?? false);
   const [error, setError] = useState('');
   const amountRef = useRef<HTMLInputElement>(null);
 
@@ -70,6 +72,10 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
 
   function handleTypeChange(nextType: TransactionType) {
     setTxType(nextType);
+    if (nextType !== 'expense') {
+      setReimbursable(false);
+      setReimburseSettled(false);
+    }
     const nextList = getCategoriesForType(nextType, customCategories);
     if (!nextList.some(c => c.id === category)) {
       setCategory(getDefaultCategoryForType(nextType));
@@ -108,6 +114,8 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
       remark,
       isAA: aa,
       aaSettled: aa && data.has('settled'),
+      isReimbursable: txType === 'expense' && reimbursable,
+      reimburseSettled: txType === 'expense' && reimbursable && reimburseSettled,
     });
   }}>
     <fieldset disabled={busy} className="grid min-w-0 grid-cols-2 gap-3.5 text-sm">
@@ -227,6 +235,24 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
       </div>
 
       <div className="col-span-2 flex flex-wrap gap-2">
+        {txType === 'expense' && <>
+          <label className={'inset-surface inline-flex cursor-pointer items-center gap-2 border px-3.5 py-2 text-xs font-medium transition-colors ' +
+            (reimbursable ? 'border-amber-500/60 bg-amber-500/12 text-ink' : 'border-line')}>
+            <input role="switch" type="checkbox" checked={reimbursable}
+              onChange={e => {
+                const next = e.target.checked;
+                setReimbursable(next);
+                if (!next) setReimburseSettled(false);
+              }} />
+            <span>可报销</span>
+          </label>
+          {reimbursable && <label className={'inset-surface inline-flex cursor-pointer items-center gap-2 border px-3.5 py-2 text-xs font-medium transition-colors ' +
+            (reimburseSettled ? 'border-[var(--positive)]/50 bg-[var(--positive-soft)] text-ink' : 'border-line')}>
+            <input role="switch" type="checkbox" checked={reimburseSettled}
+              onChange={e => setReimburseSettled(e.target.checked)} />
+            <span>已报销</span>
+          </label>}
+        </>}
         <label className="inset-surface inline-flex cursor-pointer items-center gap-2 border border-line px-3.5 py-2 text-xs font-medium">
           <input role="switch" type="checkbox" checked={aa} onChange={e => setAA(e.target.checked)} />
           <span>AA 分摊</span>

@@ -24,11 +24,13 @@ transactionRoutes.get('/', requireAuth, async (c) => {
   const limit = Math.min(500, Math.max(1, Number.parseInt(q.limit ?? '50', 10) || 50));
   const offset = Math.max(0, Number.parseInt(q.offset ?? '0', 10) || 0);
   const needsReview = q.needsReview === 'true' || q.needsReview === '1' ? true : q.needsReview === 'false' || q.needsReview === '0' ? false : undefined;
+  const reimbursable = q.reimbursable === 'pending' || q.reimbursable === 'settled' || q.reimbursable === 'all' ? q.reimbursable : undefined;
   const res: ListTransactionsResponse = await listTransactions(c.env.DB, {
     month: q.month || undefined,
     type: (q.type as TransactionType) || undefined,
     category: q.category || undefined,
     needsReview,
+    reimbursable,
     q: q.q?.trim().slice(0, 50) || undefined,
     limit,
     offset,

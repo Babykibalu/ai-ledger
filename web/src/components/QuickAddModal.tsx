@@ -7,6 +7,7 @@ import { EntryForm, field, primary, Sheet } from './EditSheet';
 
 export interface QuickAddModalProps {
   customCategories?: readonly CustomCategory[];
+  isOnline?: boolean;
   onEnqueueOffline: (input: CreateTransactionInput) => unknown;
   onClose: () => void;
   onChanged: () => void;
@@ -25,8 +26,8 @@ const statuses = {
   error: '失败',
 };
 
-export function QuickAddModal({ customCategories, onEnqueueOffline, onClose, onChanged }: QuickAddModalProps) {
-  const [manual, setManual] = useState(!navigator.onLine);
+export function QuickAddModal({ customCategories, isOnline = navigator.onLine, onEnqueueOffline, onClose, onChanged }: QuickAddModalProps) {
+  const [manual, setManual] = useState(!isOnline);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
   const [source, setSource] = useState<keyof typeof sources>('shortcut_ocr');
@@ -46,7 +47,7 @@ export function QuickAddModal({ customCategories, onEnqueueOffline, onClose, onC
   function save(data: CreateTransactionInput) {
     return submit(async () => {
       const input = { ...data, id: uuid(), occurredAt: new Date().toISOString(), source: 'manual' as const };
-      let offline = !navigator.onLine;
+      let offline = !isOnline;
       if (!offline) {
         try { await createTransaction(input); }
         catch (e) {
@@ -84,6 +85,9 @@ export function QuickAddModal({ customCategories, onEnqueueOffline, onClose, onC
     </div>
 
     {!manual && <fieldset disabled={busy} className="space-y-3.5 text-sm">
+      {!isOnline && <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-ink">
+        当前处于离线模式，AI 解析需要连接云端；建议先切到「手动记一笔」暂存到本地，恢复网络后自动同步。
+      </p>}
       <div className="segmented grid-cols-3" role="group" aria-label="文本来源">
         {(Object.entries(sources) as [keyof typeof sources, string][]).map(([id, label]) =>
           <button key={id} type="button" className="segmented-item !py-1.5 text-xs"

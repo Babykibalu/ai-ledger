@@ -1,6 +1,19 @@
 import { useCallback, useEffect, useState } from 'react';
 import type { AppSettings, AuthStatusResponse, TransactionDTO } from '@shared/types';
-import { getAuthStatus, getSettings, listTransactions, setToken, setUnauthorizedHandler } from './api/client';
+import {
+  ApiRequestError,
+  DEFAULT_OFFLINE_SETTINGS,
+  getAuthStatus,
+  getSettings,
+  getToken,
+  listTransactions,
+  loadCachedProviders,
+  loadCachedSettings,
+  saveCachedProviders,
+  saveCachedSettings,
+  setToken,
+  setUnauthorizedHandler,
+} from './api/client';
 import { AuthGate } from './components/AuthGate';
 import { BottomNav, type TabId } from './components/BottomNav';
 import { EditSheet } from './components/EditSheet';
@@ -38,12 +51,14 @@ export default function App() {
   const themeState = useTheme();
   const [auth, setAuth] = useState<AuthStatusResponse>();
   const [settings, setSettings] = useState<AppSettings>();
+  const [serverOffline, setServerOffline] = useState(false);
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
 
   const logout = useCallback(() => {
     setToken(null);
     setSettings(undefined);
+    setServerOffline(false);
     setFailed(false);
     setAuth(prev => ({
       authenticated: false, pinConfigured: prev?.pinConfigured ?? true,
@@ -51,28 +66,68 @@ export default function App() {
     }));
   }, []);
 
+  const handleSettingsChange = useCallback((next: AppSettings) => {
+    saveCachedSettings(next);
+    setSettings(next);
+  }, []);
+
   useEffect(() => setUnauthorizedHandler(logout), [logout]);
   useEffect(() => {
     if (auth && !auth.authenticated) return;
+    if (serverOffline && auth && settings) return;
     let active = true;
     const load = auth ? getSettings() : getAuthStatus();
     load.then(data => {
       if (!active) return;
-      if ('authenticated' in data) setAuth(data);
-      else {
+      setServerOffline(false);
+      if ('authenticated' in data) {
+        saveCachedProviders(data.providers);
+        setAuth(data);
+      } else {
+        saveCachedSettings(data);
         themeState.setTheme(data.theme);
         setSettings(data);
       }
-    }).catch(() => { if (active) setFailed(true); });
+    }).catch((err: unknown) => {
+      if (!active) return;
+      const isNet = err instanceof ApiRequestError && err.isNetworkError;
+      if (isNet && getToken()) {
+        // 已在本机解锁且无法访问云端（如未开 VPN）：直接进入本地离线记账模式
+        const cachedSettings = loadCachedSettings() ?? { ...DEFAULT_OFFLINE_SETTINGS, theme: themeState.theme };
+        const cachedProviders = loadCachedProviders() ?? { gemini: false, openai: false };
+        setServerOffline(true);
+        setAuth(prev => prev ?? { authenticated: true, pinConfigured: true, providers: cachedProviders });
+        setSettings(prev => prev ?? cachedSettings);
+        return;
+      }
+      setFailed(true);
+    });
     return () => { active = false; };
-  }, [auth, attempt, themeState.setTheme]);
+  }, [auth, settings, serverOffline, attempt, themeState.setTheme, themeState.theme]);
+
+  const reconnectCloud = useCallback(async () => {
+    const status = await getAuthStatus(4000);
+    if (!status.authenticated) {
+      setServerOffline(false);
+      setAuth(status);
+      return false;
+    }
+    saveCachedProviders(status.providers);
+    const nextSettings = await getSettings(4000);
+    saveCachedSettings(nextSettings);
+    themeState.setTheme(nextSettings.theme);
+    setAuth(status);
+    setSettings(nextSettings);
+    setServerOffline(false);
+    return true;
+  }, [themeState.setTheme]);
 
   if (auth && !auth.authenticated) return <AuthGate pinConfigured={auth.pinConfigured}
-    onSuccess={() => { setFailed(false); setAuth({ ...auth, authenticated: true }); }} />;
+    onSuccess={() => { setFailed(false); setServerOffline(false); setAuth({ ...auth, authenticated: true }); }} />;
   if (failed) return <main className="app-shell flex min-h-dvh items-center justify-center">
     <section className="card w-full max-w-sm space-y-4 text-center">
       <h1 className="text-lg font-semibold">无法连接账本服务</h1>
-      <p className="text-sm text-muted">请检查网络连接或本地服务状态后重试。</p>
+      <p className="text-sm text-muted">首次解锁需连接云端校验 PIN，请检查网络或代理后重试。</p>
       <button type="button" className="btn-primary w-full"
         onClick={() => { setFailed(false); setAttempt(n => n + 1); }}>重新连接</button>
     </section>
@@ -83,12 +138,15 @@ export default function App() {
       <p className="text-sm text-muted">正在加载账本…</p>
     </div>
   </main>;
-  return <Dashboard settings={settings} onSettingsChange={setSettings} providers={auth.providers}
-    themeState={themeState} onLogout={logout} />;
+  return <Dashboard settings={settings} onSettingsChange={handleSettingsChange} providers={auth.providers}
+    themeState={themeState} onLogout={logout} serverOffline={serverOffline} onReconnectCloud={reconnectCloud} />;
 }
 
 function Dashboard(props: Pick<SettingsPageProps,
-  'settings' | 'onSettingsChange' | 'providers' | 'themeState' | 'onLogout'>) {
+  'settings' | 'onSettingsChange' | 'providers' | 'themeState' | 'onLogout'> & {
+  serverOffline: boolean;
+  onReconnectCloud: () => Promise<boolean>;
+}) {
   const initial = readUrlState();
   const [tab, setTab] = useState<TabId>(initial.tab);
   const [month, setMonth] = useState(initial.month);
@@ -97,6 +155,7 @@ function Dashboard(props: Pick<SettingsPageProps,
   const [editingTx, setEditingTx] = useState<TransactionDTO>();
   const [toast, setToast] = useState('');
   const [reviewCount, setReviewCount] = useState(0);
+  const [reconnecting, setReconnecting] = useState(false);
   const refresh = useCallback(() => setRefreshKey(n => n + 1), []);
 
   useEffect(() => {
@@ -118,19 +177,59 @@ function Dashboard(props: Pick<SettingsPageProps,
     setToast(`离线同步完成，新增 ${created} 笔，跳过重复 ${duplicate} 笔` +
       (failed ? `，失败 ${failed} 笔，可在设置页重试` : ''));
   }, [refresh]);
-  const offline = useOfflineQueue(true, synced);
+  const offline = useOfflineQueue(!props.serverOffline, synced);
+  const effectiveOnline = offline.isOnline && !props.serverOffline;
+
+  const retryOnline = useCallback(async (silent = false) => {
+    if (reconnecting) return;
+    setReconnecting(true);
+    try {
+      const ok = await props.onReconnectCloud();
+      if (ok) {
+        refresh();
+        if (!silent) setToast('已重新连上云端，正在同步离线记录');
+        void offline.syncNow().catch(() => {});
+      }
+    } catch {
+      if (!silent) setToast('仍未连上云端，可继续离线记账，联网后自动同步');
+    } finally {
+      setReconnecting(false);
+    }
+  }, [reconnecting, props.onReconnectCloud, refresh, offline.syncNow]);
 
   useEffect(() => {
+    if (!props.serverOffline) return;
+    const onWake = () => {
+      if (document.visibilityState === 'visible' && navigator.onLine) {
+        void retryOnline(true);
+      }
+    };
+    window.addEventListener('online', onWake);
+    document.addEventListener('visibilitychange', onWake);
+    return () => {
+      window.removeEventListener('online', onWake);
+      document.removeEventListener('visibilitychange', onWake);
+    };
+  }, [props.serverOffline, retryOnline]);
+
+  useEffect(() => {
+    if (!effectiveOnline) return;
     let active = true;
     listTransactions({ needsReview: true, limit: 1 }).then(data => {
       if (active) setReviewCount(data.total);
     }).catch(() => { if (active) setToast('待审核数量加载失败，请稍后刷新'); });
     return () => { active = false; };
-  }, [refreshKey, offline.isOnline]);
+  }, [refreshKey, effectiveOnline]);
 
   const queueProps = {
-    offlineQueue: offline.queue, isOnline: offline.isOnline, syncing: offline.syncing,
-    onSyncNow: () => void offline.syncNow().catch(() => setToast('同步失败，请检查网络后重试')),
+    offlineQueue: offline.queue, isOnline: effectiveOnline, syncing: offline.syncing || reconnecting,
+    onSyncNow: () => {
+      if (props.serverOffline) {
+        void retryOnline(false);
+        return;
+      }
+      void offline.syncNow().catch(() => setToast('同步失败，请检查网络后重试'));
+    },
   };
   const common = { month, onMonthChange: setMonth, onToast: setToast };
   const { customCategories, monthlyBudgetCents } = props.settings;
@@ -147,8 +246,8 @@ function Dashboard(props: Pick<SettingsPageProps,
     </main>
     <BottomNav active={tab} onChange={setTab} onOpenQuickAdd={() => setQuickAddOpen(true)}
       reviewCount={reviewCount} offlineCount={offline.queue.length} />
-    {quickAddOpen && <QuickAddModal customCategories={customCategories} onEnqueueOffline={offline.enqueue}
-      onClose={() => setQuickAddOpen(false)} onChanged={refresh} />}
+    {quickAddOpen && <QuickAddModal customCategories={customCategories} isOnline={effectiveOnline}
+      onEnqueueOffline={offline.enqueue} onClose={() => setQuickAddOpen(false)} onChanged={refresh} />}
     {editingTx && <EditSheet transaction={editingTx} customCategories={customCategories}
       onClose={() => setEditingTx(undefined)} onChanged={refresh} />}
     {toast && <Toast message={toast} onClose={() => setToast('')} />}

@@ -29,6 +29,8 @@ export interface TransactionRow {
   needs_review: number;
   is_aa: number;
   aa_settled: number;
+  is_reimbursable: number;
+  reimburse_settled: number;
   dedup_key: string | null;
   raw_summary: string;
   created_at: string;
@@ -55,6 +57,8 @@ export function rowToDTO(r: TransactionRow): TransactionDTO {
     needsReview: r.needs_review === 1,
     isAA: r.is_aa === 1,
     aaSettled: r.aa_settled === 1,
+    isReimbursable: r.is_reimbursable === 1,
+    reimburseSettled: r.reimburse_settled === 1,
     dedupKey: r.dedup_key,
     rawSummary: r.raw_summary,
     createdAt: r.created_at,
@@ -81,8 +85,8 @@ export async function insertTransaction(
   const row = await db
     .prepare(
       `INSERT INTO transactions (id, amount_cents, currency, type, category, subcategory, merchant, payment, occurred_at,
-        remark, source, confidence, needs_review, is_aa, aa_settled, dedup_key, raw_summary, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?18)
+        remark, source, confidence, needs_review, is_aa, aa_settled, is_reimbursable, reimburse_settled, dedup_key, raw_summary, created_at, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?20)
        ON CONFLICT DO NOTHING
        RETURNING *`,
     )
@@ -102,6 +106,8 @@ export async function insertTransaction(
       t.needsReview ? 1 : 0,
       t.isAA ? 1 : 0,
       t.aaSettled ? 1 : 0,
+      t.isReimbursable ? 1 : 0,
+      t.reimburseSettled ? 1 : 0,
       t.dedupKey,
       t.rawSummary,
       now,
@@ -128,6 +134,8 @@ const UPDATE_COLUMNS: Record<string, string> = {
   needsReview: 'needs_review',
   isAA: 'is_aa',
   aaSettled: 'aa_settled',
+  isReimbursable: 'is_reimbursable',
+  reimburseSettled: 'reimburse_settled',
   dedupKey: 'dedup_key',
   rawSummary: 'raw_summary',
 };
@@ -187,6 +195,13 @@ export async function listTransactions(
     where.push('needs_review = ?');
     params.push(q.needsReview ? 1 : 0);
   }
+  if (q.reimbursable === 'pending') {
+    where.push('is_reimbursable = 1 AND reimburse_settled = 0');
+  } else if (q.reimbursable === 'settled') {
+    where.push('is_reimbursable = 1 AND reimburse_settled = 1');
+  } else if (q.reimbursable === 'all') {
+    where.push('is_reimbursable = 1');
+  }
   if (q.q) {
     where.push("(merchant LIKE ? ESCAPE '\\' OR remark LIKE ? ESCAPE '\\' OR subcategory LIKE ? ESCAPE '\\')");
     const like = `%${q.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`;
@@ -233,6 +248,8 @@ export interface MonthAggregates {
   incomeCents: number;
   expenseCount: number;
   aaPendingCents: number;
+  reimbursePendingCents: number;
+  reimbursePendingCount: number;
   categories: CategoryBreakdownItem[];
   daily: DailyTotalItem[];
   topMerchants: TopMerchantItem[];
@@ -251,7 +268,9 @@ export async function monthAggregates(db: D1Database, month: string): Promise<Mo
            COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents WHEN type = 'refund' THEN -amount_cents ELSE 0 END), 0) AS expense,
            COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income,
            COALESCE(SUM(CASE WHEN type = 'expense' THEN 1 ELSE 0 END), 0) AS expense_count,
-           COALESCE(SUM(CASE WHEN type = 'expense' AND is_aa = 1 AND aa_settled = 0 THEN amount_cents ELSE 0 END), 0) AS aa_pending
+           COALESCE(SUM(CASE WHEN type = 'expense' AND is_aa = 1 AND aa_settled = 0 THEN amount_cents ELSE 0 END), 0) AS aa_pending,
+           COALESCE(SUM(CASE WHEN type = 'expense' AND is_reimbursable = 1 AND reimburse_settled = 0 THEN amount_cents ELSE 0 END), 0) AS reimburse_pending,
+           COALESCE(SUM(CASE WHEN type = 'expense' AND is_reimbursable = 1 AND reimburse_settled = 0 THEN 1 ELSE 0 END), 0) AS reimburse_pending_count
          FROM transactions WHERE ${range}`,
       )
       .bind(start, end),
@@ -285,12 +304,16 @@ export async function monthAggregates(db: D1Database, month: string): Promise<Mo
     income?: number;
     expense_count?: number;
     aa_pending?: number;
+    reimburse_pending?: number;
+    reimburse_pending_count?: number;
   };
   return {
     expenseCents: Math.max(0, Number(t.expense ?? 0)),
     incomeCents: Number(t.income ?? 0),
     expenseCount: Number(t.expense_count ?? 0),
     aaPendingCents: Number(t.aa_pending ?? 0),
+    reimbursePendingCents: Number(t.reimburse_pending ?? 0),
+    reimbursePendingCount: Number(t.reimburse_pending_count ?? 0),
     categories: (cats?.results ?? []).map((r) => ({
       category: String(r.category),
       amountCents: Number(r.amount),
@@ -326,6 +349,8 @@ export interface YearAggregates {
   incomeCents: number;
   expenseCount: number;
   aaPendingCents: number;
+  reimbursePendingCents: number;
+  reimbursePendingCount: number;
   categories: CategoryBreakdownItem[];
   monthly: MonthlyTotalItem[];
   topMerchants: TopMerchantItem[];
@@ -344,7 +369,9 @@ export async function yearAggregates(db: D1Database, year: string): Promise<Year
            COALESCE(SUM(CASE WHEN type = 'expense' THEN amount_cents WHEN type = 'refund' THEN -amount_cents ELSE 0 END), 0) AS expense,
            COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income,
            COALESCE(SUM(CASE WHEN type = 'expense' THEN 1 ELSE 0 END), 0) AS expense_count,
-           COALESCE(SUM(CASE WHEN type = 'expense' AND is_aa = 1 AND aa_settled = 0 THEN amount_cents ELSE 0 END), 0) AS aa_pending
+           COALESCE(SUM(CASE WHEN type = 'expense' AND is_aa = 1 AND aa_settled = 0 THEN amount_cents ELSE 0 END), 0) AS aa_pending,
+           COALESCE(SUM(CASE WHEN type = 'expense' AND is_reimbursable = 1 AND reimburse_settled = 0 THEN amount_cents ELSE 0 END), 0) AS reimburse_pending,
+           COALESCE(SUM(CASE WHEN type = 'expense' AND is_reimbursable = 1 AND reimburse_settled = 0 THEN 1 ELSE 0 END), 0) AS reimburse_pending_count
          FROM transactions WHERE ${range}`,
       )
       .bind(start, end),
@@ -379,12 +406,16 @@ export async function yearAggregates(db: D1Database, year: string): Promise<Year
     income?: number;
     expense_count?: number;
     aa_pending?: number;
+    reimburse_pending?: number;
+    reimburse_pending_count?: number;
   };
   return {
     expenseCents: Math.max(0, Number(t.expense ?? 0)),
     incomeCents: Number(t.income ?? 0),
     expenseCount: Number(t.expense_count ?? 0),
     aaPendingCents: Number(t.aa_pending ?? 0),
+    reimbursePendingCents: Number(t.reimburse_pending ?? 0),
+    reimbursePendingCount: Number(t.reimburse_pending_count ?? 0),
     categories: (cats?.results ?? []).map((r) => ({
       category: String(r.category),
       amountCents: Number(r.amount),

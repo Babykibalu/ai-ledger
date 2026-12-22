@@ -184,6 +184,29 @@ it('中文金额和尾句 AA 只作用于对应交易', async () => {
   expect(items.map(t => [t.amountCents, t.isAA])).toEqual([[350, false], [2800, true]]);
 });
 
+it('正确区分可报销支出与报销到账收入', async () => {
+  const provider = new FallbackProvider();
+  const expenseItems = await provider.parseTransactions({
+    ...BASE_CTX, source: 'shortcut_voice', text: '打车去机场 68 可报销',
+  });
+  expect(expenseItems).toHaveLength(1);
+  expect(expenseItems[0]!.type).toBe('expense');
+  expect(expenseItems[0]!.amountCents).toBe(6800);
+  expect(expenseItems[0]!.isReimbursable).toBe(true);
+
+  const trailItems = await provider.parseTransactions({
+    ...BASE_CTX, source: 'shortcut_voice', text: '打车 45，可报销',
+  });
+  expect(trailItems[0]!.type).toBe('expense');
+  expect(trailItems[0]!.isReimbursable).toBe(true);
+
+  const incomeItems = await provider.parseTransactions({
+    ...BASE_CTX, source: 'shortcut_voice', text: '收到报销款 500',
+  });
+  expect(incomeItems[0]!.type).toBe('income');
+  expect(incomeItems[0]!.isReimbursable).toBe(false);
+});
+
 it('识别年付并排除过期记录与退款', () => {
   const charges = [2025, 2026].map(year => ({
     merchant: '云盘', amountCents: 12000, occurredAt: year + '-03-02T12:00:00+08:00',

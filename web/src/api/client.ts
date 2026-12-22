@@ -7,11 +7,57 @@ import type {
 } from '@shared/types';
 
 const TOKEN_KEY = 'ai_ledger_token';
+const SETTINGS_CACHE_KEY = 'ai_ledger_cached_settings';
+const PROVIDERS_CACHE_KEY = 'ai_ledger_cached_providers';
+
+export const DEFAULT_OFFLINE_SETTINGS: AppSettings = {
+  theme: 'apple',
+  monthlyBudgetCents: 0,
+  currency: 'CNY',
+  aiProvider: 'auto',
+  customCategories: [],
+};
+
 export const getToken = () => localStorage.getItem(TOKEN_KEY);
 
 export function setToken(token: string | null) {
   if (token) localStorage.setItem(TOKEN_KEY, token);
   else localStorage.removeItem(TOKEN_KEY);
+}
+
+export function loadCachedSettings(): AppSettings | null {
+  try {
+    const raw = localStorage.getItem(SETTINGS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      ...DEFAULT_OFFLINE_SETTINGS,
+      ...parsed,
+      customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedSettings(settings: AppSettings) {
+  try { localStorage.setItem(SETTINGS_CACHE_KEY, JSON.stringify(settings)); } catch {}
+}
+
+export function loadCachedProviders(): AuthStatusResponse['providers'] | null {
+  try {
+    const raw = localStorage.getItem(PROVIDERS_CACHE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AuthStatusResponse['providers']>;
+    return { gemini: Boolean(parsed?.gemini), openai: Boolean(parsed?.openai) };
+  } catch {
+    return null;
+  }
+}
+
+export function saveCachedProviders(providers: AuthStatusResponse['providers']) {
+  try { localStorage.setItem(PROVIDERS_CACHE_KEY, JSON.stringify(providers)); } catch {}
 }
 
 let unauthorized: (() => void) | undefined;
@@ -42,14 +88,23 @@ async function request<T>(
   method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE' = 'GET',
   data?: unknown,
   download = false,
+  timeoutMs = 12_000,
 ): Promise<T> {
   const token = getToken();
   const headers = new Headers();
   if (token) headers.set('Authorization', 'Bearer ' + token);
   if (data !== undefined) headers.set('Content-Type', 'application/json');
   const body = JSON.stringify(data);
-  const response = await fetch('/api' + path, { method, headers, body, cache: 'no-store' })
-    .catch(() => { throw networkError(); });
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  let response: Response;
+  try {
+    response = await fetch('/api' + path, { method, headers, body, cache: 'no-store', signal: controller.signal });
+  } catch {
+    throw networkError();
+  } finally {
+    window.clearTimeout(timer);
+  }
 
   if (!response.ok) {
     if (response.status === 401 && getToken() === token) {
@@ -69,15 +124,16 @@ async function request<T>(
   }
 }
 
-export const getAuthStatus = () => request<AuthStatusResponse>('/auth/status');
+export const getAuthStatus = (timeoutMs = 3500) =>
+  request<AuthStatusResponse>('/auth/status', 'GET', undefined, false, timeoutMs);
 
 export async function login(pin: string) {
-  const result = await request<LoginResponse>('/auth/login', 'POST', { pin } satisfies LoginRequest);
+  const result = await request<LoginResponse>('/auth/login', 'POST', { pin } satisfies LoginRequest, false, 8000);
   if (result.ok && result.token) setToken(result.token);
   return result;
 }
 
-export const ingest = (req: IngestRequest) => request<IngestResponse>('/ingest', 'POST', req);
+export const ingest = (req: IngestRequest) => request<IngestResponse>('/ingest', 'POST', req, false, 35_000);
 
 export function listTransactions(query: ListTransactionsQuery = {}) {
   const params = new URLSearchParams();
@@ -92,9 +148,9 @@ const monthQuery = (month: string) => '?month=' + encodeURIComponent(month);
 const yearQuery = (year: string) => '?year=' + encodeURIComponent(year);
 
 export const createTransaction = (input: CreateTransactionInput) =>
-  request<TransactionDTO>('/transactions', 'POST', input);
+  request<TransactionDTO>('/transactions', 'POST', input, false, 4500);
 export const syncTransactions = (items: readonly CreateTransactionInput[]) =>
-  request<{ results: IngestItemResult[] }>('/transactions/sync', 'POST', { items });
+  request<{ results: IngestItemResult[] }>('/transactions/sync', 'POST', { items }, false, 10_000);
 export const getTransaction = (id: string) => request<TransactionDTO>(transactionPath(id));
 export const updateTransaction = (id: string, input: UpdateTransactionInput) =>
   request<TransactionDTO>(transactionPath(id), 'PATCH', input);
@@ -105,11 +161,12 @@ export const getYearlyStats = (year: string) => request<YearlyStatsResponse>('/s
 export const getSubscriptions = () => request<{ items: SubscriptionAlert[] }>('/subscriptions');
 export const listRules = () => request<{ items: MerchantRuleDTO[] }>('/rules');
 export const deleteRule = (id: number) => request<{ ok: true }>('/rules/' + id, 'DELETE');
-export const getSettings = () => request<AppSettings>('/settings');
+export const getSettings = (timeoutMs = 3500) =>
+  request<AppSettings>('/settings', 'GET', undefined, false, timeoutMs);
 export const updateSettings = (input: UpdateSettingsInput) =>
   request<AppSettings>('/settings', 'PUT', input);
 export const chatAssistant = (req: AssistantChatRequest) =>
-  request<AssistantChatResponse>('/assistant/chat', 'POST', req);
+  request<AssistantChatResponse>('/assistant/chat', 'POST', req, false, 35_000);
 
 async function downloadCsv(path: string, filename: string): Promise<void> {
   const blob = await request<Blob>(path, 'GET', undefined, true);

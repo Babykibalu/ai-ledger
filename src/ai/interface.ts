@@ -24,6 +24,7 @@ export interface ParsedTransaction {
   /** 0~1 */
   confidence: number;
   isAA: boolean;
+  isReimbursable: boolean;
 }
 
 export interface ParseContext {

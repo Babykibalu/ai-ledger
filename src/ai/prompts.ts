@@ -49,6 +49,8 @@ export function buildParseSystemPrompt(ctx: ParseContext): string {
 
 【AA 分摊】出现 AA、平摊、均摊、分摊、人均、帮人垫付等，isAA=true；amountYuan 仍为用户本次实际付出的金额，remark 中注明分摊信息（如“4人AA”）。
 
+【可报销】出现「可报销、待报销、要报销、出差、公司垫付、开发票报销、走报销」等表示后续可找公司/单位报销的支出时，type 仍为 expense，isReimbursable=true；注意区分「收到报销款/报销到账」属于 income，isReimbursable=false。
+
 【多笔拆单】一句话中包含多笔（如“猫粮120，打车28”），必须拆成多条 transactions，每条一笔，merchant 用简短的商品/商户名（如“猫粮”“打车”）。一张账单截图通常只有一笔。
 
 【分类】category 只能取以下 id 之一，subcategory 尽量取对应列表中的值：
@@ -94,7 +96,7 @@ export function buildTransactionJsonSchema(custom: CustomCategory[]): Record<str
         items: {
           type: 'object',
           additionalProperties: false,
-          required: ['amountYuan', 'type', 'category', 'subcategory', 'merchant', 'payment', 'occurredAt', 'remark', 'isAA', 'confidence'],
+          required: ['amountYuan', 'type', 'category', 'subcategory', 'merchant', 'payment', 'occurredAt', 'remark', 'isAA', 'isReimbursable', 'confidence'],
           properties: {
             amountYuan: { type: 'number', description: '实付金额（元，正数）' },
             type: { type: 'string', enum: ['expense', 'income', 'transfer', 'refund'] },
@@ -105,6 +107,7 @@ export function buildTransactionJsonSchema(custom: CustomCategory[]): Record<str
             occurredAt: { type: 'string', description: 'YYYY-MM-DDTHH:mm:ss+08:00 或空字符串' },
             remark: { type: 'string' },
             isAA: { type: 'boolean' },
+            isReimbursable: { type: 'boolean' },
             confidence: { type: 'number' },
           },
         },
@@ -146,7 +149,7 @@ export function buildChatContextText(stats: StatsResponse, recent: TransactionDT
   lines.push(`【${stats.month} 月度汇总】`);
   lines.push(`支出 ${yuan(stats.expenseCents)}，收入 ${yuan(stats.incomeCents)}，结余 ${yuan(stats.balanceCents)}`);
   lines.push(`预算 ${yuan(stats.budgetCents)}，已用 ${(stats.budgetUsedRatio * 100).toFixed(1)}%；上月支出 ${yuan(stats.prevMonthExpenseCents)}`);
-  lines.push(`待审核 ${stats.needsReviewCount} 笔；AA 待收 ${yuan(stats.aaPendingCents)}`);
+  lines.push(`待审核 ${stats.needsReviewCount} 笔；AA 待收 ${yuan(stats.aaPendingCents)}；待报销 ${yuan(stats.reimbursePendingCents)}（${stats.reimbursePendingCount}笔）`);
   if (stats.categories.length) {
     lines.push('分类支出：' + stats.categories.map((c) => `${categoryName(c.category, custom)} ${yuan(c.amountCents)}(${c.count}笔)`).join('；'));
   }
@@ -160,7 +163,7 @@ export function buildChatContextText(stats: StatsResponse, recent: TransactionDT
   lines.push(`【最近 ${recent.length} 笔流水】`);
   for (const t of recent) {
     lines.push(
-      `${t.occurredAt.slice(5, 16).replace('T', ' ')} ${TYPE_NAMES[t.type] ?? t.type} ${yuan(t.amountCents)} ${categoryName(t.category, custom)}/${t.subcategory} ${t.merchant}${t.isAA ? ' [AA]' : ''}`,
+      `${t.occurredAt.slice(5, 16).replace('T', ' ')} ${TYPE_NAMES[t.type] ?? t.type} ${yuan(t.amountCents)} ${categoryName(t.category, custom)}/${t.subcategory} ${t.merchant}${t.isAA ? ' [AA]' : ''}${t.isReimbursable ? (t.reimburseSettled ? ' [已报销]' : ' [待报销]') : ''}`,
     );
   }
   return lines.join('\n');
