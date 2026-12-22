@@ -43,7 +43,7 @@ createRoot(document.getElementById('root')!).render(
 );
 
 if (import.meta.env.PROD && 'serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').catch(error => {
+  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(error => {
     console.warn('Service Worker 注册失败', error);
   });
 }

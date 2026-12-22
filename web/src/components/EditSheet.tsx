@@ -146,6 +146,34 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
           </button>)}
       </div>
 
+      <div className="col-span-2 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="entry-time" className="block text-xs font-medium text-muted">日期与时间</label>
+          <div className="flex items-center gap-1">
+            {([['今天', 0], ['昨天', 1], ['前天', 2]] as const).map(([label, daysAgo]) => {
+              const d = new Date();
+              d.setDate(d.getDate() - daysAgo);
+              const active = occurredAtLocal.slice(0, 10) === toDateTimeLocalValue(d).slice(0, 10);
+              return <button key={label} type="button" onClick={() => shiftPresetDay(daysAgo)}
+                className={'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ' +
+                  (active
+                    ? 'border-accent bg-[var(--accent-soft)] text-accent'
+                    : 'border-line bg-[var(--card-soft)] text-muted hover:text-ink')}>
+                {label}
+              </button>;
+            })}
+            <button type="button" onClick={() => setOccurredAtLocal(toDateTimeLocalValue())}
+              className="rounded-full border border-line bg-[var(--card-soft)] px-2.5 py-0.5 text-[11px] font-medium text-muted transition-colors hover:text-ink">
+              此刻
+            </button>
+          </div>
+        </div>
+        <input id="entry-time" name="occurredAt" type="datetime-local" required
+          className={field + ' num-inline min-h-[44px] w-full max-w-full text-left'}
+          value={occurredAtLocal}
+          onChange={e => setOccurredAtLocal(e.target.value)} />
+      </div>
+
       <div className="col-span-2 space-y-2">
         <span className="block text-xs font-medium text-muted">{categoryHeading[txType]}</span>
         <div className="flex flex-wrap gap-1.5">
@@ -230,30 +258,6 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
             </button>
           </div>
         </div>}
-      </div>
-
-      <div className="col-span-2 space-y-1.5">
-        <div className="flex items-center justify-between gap-2">
-          <label htmlFor="entry-time" className="block text-xs font-medium text-muted">日期与时间</label>
-          <div className="flex items-center gap-1">
-            {([['今天', 0], ['昨天', 1], ['前天', 2]] as const).map(([label, daysAgo]) => {
-              const d = new Date();
-              d.setDate(d.getDate() - daysAgo);
-              const active = occurredAtLocal.slice(0, 10) === toDateTimeLocalValue(d).slice(0, 10);
-              return <button key={label} type="button" onClick={() => shiftPresetDay(daysAgo)}
-                className={'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ' +
-                  (active
-                    ? 'border-accent bg-[var(--accent-soft)] text-accent'
-                    : 'border-line bg-[var(--card-soft)] text-muted hover:text-ink')}>
-                {label}
-              </button>;
-            })}
-          </div>
-        </div>
-        <input id="entry-time" name="occurredAt" type="datetime-local" required
-          className={field + ' num-inline max-w-full'}
-          value={occurredAtLocal}
-          onChange={e => setOccurredAtLocal(e.target.value)} />
       </div>
 
       <div className="col-span-2 space-y-1.5">

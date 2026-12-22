@@ -1,5 +1,5 @@
 const PREFIX = 'ai-ledger-shell-';
-const VERSION = PREFIX + 'v3';
+const VERSION = PREFIX + 'v4';
 // 注意：Cloudflare Workers 静态资源会把 /index.html 307 重定向到 /，因此外壳只缓存 /
 const SHELL = ['/', '/offline.html', '/manifest.webmanifest', '/icon.svg'];
 const NAV_TIMEOUT_MS = 3500;
@@ -60,10 +60,10 @@ self.addEventListener('activate', event => {
   })());
 });
 
-function fetchWithTimeout(request, timeoutMs) {
+function fetchWithTimeout(request, timeoutMs, extraInit) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  return fetch(request, { signal: controller.signal }).finally(() => clearTimeout(timer));
+  return fetch(request, { ...extraInit, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
 async function serveNavigation(request) {
@@ -75,7 +75,7 @@ async function serveNavigation(request) {
     if (self.navigator && self.navigator.onLine === false) return cached;
     // 无 VPN 时 workers.dev 可能长时间挂起：限时探测，超时直接返回本地缓存壳
     try {
-      const response = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
+      const response = await fetchWithTimeout(request, NAV_TIMEOUT_MS, { cache: 'no-cache' });
       if (cache && cacheable(response)) {
         const cloneForCache = response.clone();
         const cloneForAssets = response.clone();
