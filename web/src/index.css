@@ -267,6 +267,13 @@ html[data-skin="midnight"] {
     font-size: 16px;
     accent-color: var(--accent);
   }
+  input[type="datetime-local"] {
+    -webkit-appearance: none;
+    appearance: none;
+    max-width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+  }
   select {
     background-color: var(--card-soft);
     color: var(--text);

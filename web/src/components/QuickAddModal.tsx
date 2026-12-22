@@ -11,6 +11,7 @@ export interface QuickAddModalProps {
   onEnqueueOffline: (input: CreateTransactionInput) => unknown;
   onClose: () => void;
   onChanged: () => void;
+  onToast?: (message: string) => void;
 }
 
 const sources = {
@@ -26,7 +27,7 @@ const statuses = {
   error: '失败',
 };
 
-export function QuickAddModal({ customCategories, isOnline = navigator.onLine, onEnqueueOffline, onClose, onChanged }: QuickAddModalProps) {
+export function QuickAddModal({ customCategories, isOnline = navigator.onLine, onEnqueueOffline, onClose, onChanged, onToast }: QuickAddModalProps) {
   const [manual, setManual] = useState(!isOnline);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
@@ -63,7 +64,8 @@ export function QuickAddModal({ customCategories, isOnline = navigator.onLine, o
       if (offline) await onEnqueueOffline(input);
       else onChanged();
       reset(v => v + 1);
-      setMessage(offline ? '已暂存到离线队列，联网后自动同步' : '已记入账本');
+      onClose();
+      onToast?.(offline ? '已暂存到离线队列，联网后自动同步' : '已记入账本');
     });
   }
 

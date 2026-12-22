@@ -249,9 +249,9 @@ function Dashboard(props: Pick<SettingsPageProps,
     <BottomNav active={tab} onChange={setTab} onOpenQuickAdd={() => setQuickAddOpen(true)}
       reviewCount={reviewCount} offlineCount={offline.queue.length} />
     {quickAddOpen && <QuickAddModal customCategories={customCategories} isOnline={effectiveOnline}
-      onEnqueueOffline={offline.enqueue} onClose={() => setQuickAddOpen(false)} onChanged={refresh} />}
-    {editingTx && <EditSheet transaction={editingTx} customCategories={customCategories}
-      onClose={() => setEditingTx(undefined)} onChanged={refresh} />}
+      onEnqueueOffline={offline.enqueue} onClose={() => setQuickAddOpen(false)} onChanged={refresh} onToast={setToast} />}
+    {editingTx && <EditSheet transaction={editingTx} customCategories={customCategories} isOnline={effectiveOnline}
+      onEnqueueOffline={offline.enqueue} onClose={() => setEditingTx(undefined)} onChanged={refresh} onToast={setToast} />}
     {toast && <Toast message={toast} onClose={() => setToast('')} />}
   </>;
 }

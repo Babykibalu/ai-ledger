@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { CreditCard, X } from 'lucide-react';
+import { ArrowLeft, CreditCard, RotateCcw, X } from 'lucide-react';
 import { getCategoriesForType, getDefaultCategoryForType, getSubcategories, resolveCategory } from '@shared/categories';
 import type { CreateTransactionInput, CustomCategory, TransactionDTO, TransactionType } from '@shared/types';
-import { deleteTransaction, updateTransaction } from '../api/client';
+import { ApiRequestError, createTransaction, deleteTransaction, updateTransaction } from '../api/client';
 import { addBankCard, BASE_PAYMENTS, isBankPayment, loadBankCards } from '../utils/bankCards';
-import { centsToYuan, fromDateTimeLocalValue, parseAmount, toDateTimeLocalValue } from '../utils/format';
+import { centsToYuan, formatMoney, fromDateTimeLocalValue, parseAmount, toDateTimeLocalValue, uuid } from '../utils/format';
 
 export const types: Record<TransactionType, string> = {
   expense: '支出',
@@ -146,6 +146,10 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
           </button>)}
       </div>
 
+      {!t && txType === 'refund' && <p className="col-span-2 rounded-xl border border-line bg-[var(--accent-soft)] px-3 py-2 text-xs text-ink">
+        小技巧：直接点明细里的原消费，底部点「记录这笔的退款」可自动带入金额、分类和商户。
+      </p>}
+
       <div className="col-span-2 space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <label htmlFor="entry-time" className="block text-xs font-medium text-muted">日期与时间</label>
@@ -168,10 +172,12 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
             </button>
           </div>
         </div>
-        <input id="entry-time" name="occurredAt" type="datetime-local" required
-          className={field + ' num-inline min-h-[44px] w-full max-w-full text-left'}
-          value={occurredAtLocal}
-          onChange={e => setOccurredAtLocal(e.target.value)} />
+        <div className="min-w-0 overflow-hidden rounded-xl border border-line bg-[var(--card-soft)] transition-colors focus-within:border-accent">
+          <input id="entry-time" name="occurredAt" type="datetime-local" required
+            className="num-inline block min-h-[44px] w-full min-w-0 max-w-full appearance-none bg-transparent px-3.5 py-2 text-left text-ink outline-none"
+            value={occurredAtLocal}
+            onChange={e => setOccurredAtLocal(e.target.value)} />
+        </div>
       </div>
 
       <div className="col-span-2 space-y-2">
@@ -312,14 +318,24 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
 export interface EditSheetProps {
   transaction: TransactionDTO;
   customCategories?: readonly CustomCategory[];
+  isOnline?: boolean;
+  onEnqueueOffline?: (input: CreateTransactionInput) => unknown;
   onClose: () => void;
   onChanged: () => void;
+  onToast?: (message: string) => void;
 }
 
-export function EditSheet({ transaction, customCategories, onClose, onChanged }: EditSheetProps) {
+export function EditSheet({ transaction, customCategories = [], isOnline = navigator.onLine, onEnqueueOffline, onClose, onChanged, onToast }: EditSheetProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [refundMode, setRefundMode] = useState(false);
+  const [refundAmount, setRefundAmount] = useState(() => centsToYuan(transaction.amountCents));
+  const [refundTime, setRefundTime] = useState(() => toDateTimeLocalValue());
+  const [refundPayment, setRefundPayment] = useState(transaction.payment || '微信支付');
+  const [refundRemark, setRefundRemark] = useState('原消费退款');
+
+  const origCat = resolveCategory(transaction.category, customCategories);
 
   async function commit(input?: CreateTransactionInput) {
     if (busy) return;
@@ -330,6 +346,7 @@ export function EditSheet({ transaction, customCategories, onClose, onChanged }:
       else await deleteTransaction(transaction.id);
       onChanged();
       onClose();
+      onToast?.(input ? '修改已保存' : '已删除该笔流水');
     } catch (e) {
       setError(e instanceof Error ? e.message : '操作失败，请稍后重试');
     } finally {
@@ -337,21 +354,178 @@ export function EditSheet({ transaction, customCategories, onClose, onChanged }:
     }
   }
 
-  return <Sheet title="编辑流水" busy={busy} onClose={onClose}>
-    <EntryForm key={transaction.id} transaction={transaction} customCategories={customCategories}
-      busy={busy} onSave={commit} />
-    {error && <p className="text-xs font-medium text-[var(--danger)]" role="alert">{error}</p>}
-    {confirmDelete ? <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs">
-      <span className="font-medium text-[var(--danger)]">删除后无法恢复，确认撤销这笔？</span>
-      <div className="flex shrink-0 items-center gap-2">
-        <button type="button" disabled={busy} className="rounded-lg bg-card px-2.5 py-1.5 font-medium text-ink"
-          onClick={() => setConfirmDelete(false)}>取消</button>
-        <button type="button" disabled={busy} className="rounded-lg bg-[var(--danger)] px-2.5 py-1.5 font-semibold text-white"
-          onClick={() => void commit()}>{busy ? '删除中…' : '确认删除'}</button>
+  async function submitRefund() {
+    if (busy) return;
+    const cents = parseAmount(refundAmount);
+    if (!cents || cents <= 0) {
+      setError('请输入大于 0 的退款金额，最多两位小数');
+      return;
+    }
+    setBusy(true);
+    setError('');
+    try {
+      const input: CreateTransactionInput = {
+        id: uuid(),
+        amountCents: cents,
+        currency: transaction.currency,
+        type: 'refund',
+        category: transaction.category,
+        subcategory: transaction.subcategory,
+        merchant: transaction.merchant,
+        payment: refundPayment.trim() || transaction.payment || '微信支付',
+        occurredAt: fromDateTimeLocalValue(refundTime),
+        remark: refundRemark.trim() || '原消费退款',
+        source: 'manual',
+      };
+      let offline = !isOnline;
+      if (!offline) {
+        try {
+          await createTransaction(input);
+        } catch (e) {
+          if (!(e instanceof ApiRequestError && e.isNetworkError) || !onEnqueueOffline) throw e;
+          offline = true;
+        }
+      }
+      if (offline && onEnqueueOffline) {
+        await onEnqueueOffline(input);
+      } else {
+        onChanged();
+      }
+      onClose();
+      onToast?.(offline
+        ? `退款 ${formatMoney(cents, transaction.currency)} 已暂存离线队列`
+        : `已记录退款 ${formatMoney(cents, transaction.currency)}（抵扣${origCat.name}）`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : '记录退款失败，请稍后重试');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function shiftRefundDay(daysAgo: number) {
+    const target = new Date();
+    target.setDate(target.getDate() - daysAgo);
+    const timePart = refundTime.includes('T') ? refundTime.slice(11, 16) : toDateTimeLocalValue(target).slice(11, 16);
+    setRefundTime(`${toDateTimeLocalValue(target).slice(0, 10)}T${timePart}`);
+  }
+
+  return <Sheet title={refundMode ? '记录原消费退款' : '编辑流水'} busy={busy} onClose={onClose}>
+    {refundMode ? <form className="space-y-4 text-sm" onSubmit={e => { e.preventDefault(); void submitRefund(); }}>
+      <div className="inset-surface flex items-center justify-between gap-3 border border-line p-3">
+        <div className="min-w-0">
+          <div className="text-[11px] text-muted">原消费记录（将自动冲销对应分类）</div>
+          <strong className="mt-0.5 block truncate text-sm font-semibold text-ink">
+            {origCat.icon} {transaction.merchant || origCat.name}
+          </strong>
+          <div className="text-xs text-muted">
+            {origCat.name}{transaction.subcategory ? ` / ${transaction.subcategory}` : ''} · {transaction.occurredAt.slice(0, 10)}
+          </div>
+        </div>
+        <b className="num-inline shrink-0 text-sm font-semibold text-ink">
+          {formatMoney(transaction.amountCents, transaction.currency)}
+        </b>
       </div>
-    </div> : <button type="button" disabled={busy}
-      className="w-full rounded-xl py-2.5 text-sm font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)]"
-      onClick={() => setConfirmDelete(true)}>撤销并删除这笔</button>}
+
+      <fieldset disabled={busy} className="space-y-3.5">
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="refund-amount" className="block text-xs font-medium text-muted">退款金额（元，部分退款可直接修改）</label>
+            {refundAmount !== centsToYuan(transaction.amountCents) && <button type="button"
+              className="text-xs font-medium text-accent hover:underline"
+              onClick={() => setRefundAmount(centsToYuan(transaction.amountCents))}>
+              恢复全额
+            </button>}
+          </div>
+          <input id="refund-amount" className={field + ' num-display text-xl font-semibold'}
+            inputMode="decimal" autoComplete="off" spellCheck={false} required
+            value={refundAmount} onChange={e => setRefundAmount(e.target.value)} />
+        </div>
+
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label htmlFor="refund-time" className="block text-xs font-medium text-muted">退款日期与时间</label>
+            <div className="flex items-center gap-1">
+              {([['今天', 0], ['昨天', 1]] as const).map(([label, daysAgo]) => {
+                const d = new Date();
+                d.setDate(d.getDate() - daysAgo);
+                const active = refundTime.slice(0, 10) === toDateTimeLocalValue(d).slice(0, 10);
+                return <button key={label} type="button" onClick={() => shiftRefundDay(daysAgo)}
+                  className={'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ' +
+                    (active
+                      ? 'border-accent bg-[var(--accent-soft)] text-accent'
+                      : 'border-line bg-[var(--card-soft)] text-muted hover:text-ink')}>
+                  {label}
+                </button>;
+              })}
+              <button type="button" onClick={() => setRefundTime(toDateTimeLocalValue())}
+                className="rounded-full border border-line bg-[var(--card-soft)] px-2.5 py-0.5 text-[11px] font-medium text-muted transition-colors hover:text-ink">
+                此刻
+              </button>
+            </div>
+          </div>
+          <div className="min-w-0 overflow-hidden rounded-xl border border-line bg-[var(--card-soft)] transition-colors focus-within:border-accent">
+            <input id="refund-time" type="datetime-local" required
+              className="num-inline block min-h-[44px] w-full min-w-0 max-w-full appearance-none bg-transparent px-3.5 py-2 text-left text-ink outline-none"
+              value={refundTime} onChange={e => setRefundTime(e.target.value)} />
+          </div>
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="refund-payment" className="block text-xs font-medium text-muted">退回账户</label>
+          <input id="refund-payment" className={field} autoComplete="off"
+            value={refundPayment} onChange={e => setRefundPayment(e.target.value)} />
+        </div>
+
+        <div className="space-y-1.5">
+          <label htmlFor="refund-remark" className="block text-xs font-medium text-muted">备注（选填）</label>
+          <input id="refund-remark" className={field} autoComplete="off"
+            value={refundRemark} onChange={e => setRefundRemark(e.target.value)}
+            placeholder="例如：尺码不合退货、部分退款…" />
+        </div>
+
+        {error && <p className="text-xs font-medium text-[var(--danger)]" role="alert">{error}</p>}
+
+        <div className="grid grid-cols-3 gap-2.5 pt-1">
+          <button type="button" className="btn-secondary inline-flex items-center justify-center gap-1"
+            onClick={() => { setRefundMode(false); setError(''); }}>
+            <ArrowLeft size={14} aria-hidden="true" />
+            <span>返回</span>
+          </button>
+          <button type="submit" className={primary + ' col-span-2'}>
+            {busy ? '记录中…' : '确认记录退款'}
+          </button>
+        </div>
+      </fieldset>
+    </form> : <>
+      <EntryForm key={transaction.id} transaction={transaction} customCategories={customCategories}
+        busy={busy} onSave={commit} />
+      {error && <p className="text-xs font-medium text-[var(--danger)]" role="alert">{error}</p>}
+      {transaction.type === 'expense' && <button type="button" disabled={busy}
+        className="btn-secondary inline-flex w-full items-center justify-center gap-1.5 text-sm font-medium text-accent"
+        onClick={() => {
+          setError('');
+          setConfirmDelete(false);
+          setRefundAmount(centsToYuan(transaction.amountCents));
+          setRefundTime(toDateTimeLocalValue());
+          setRefundPayment(transaction.payment || '微信支付');
+          setRefundRemark('原消费退款');
+          setRefundMode(true);
+        }}>
+        <RotateCcw size={15} aria-hidden="true" />
+        <span>记录这笔的退款（全额 / 部分）</span>
+      </button>}
+      {confirmDelete ? <div className="flex items-center justify-between gap-2 rounded-2xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3.5 py-2.5 text-xs">
+        <span className="font-medium text-[var(--danger)]">删除后无法恢复，确认撤销这笔？</span>
+        <div className="flex shrink-0 items-center gap-2">
+          <button type="button" disabled={busy} className="rounded-lg bg-card px-2.5 py-1.5 font-medium text-ink"
+            onClick={() => setConfirmDelete(false)}>取消</button>
+          <button type="button" disabled={busy} className="rounded-lg bg-[var(--danger)] px-2.5 py-1.5 font-semibold text-white"
+            onClick={() => void commit()}>{busy ? '删除中…' : '确认删除'}</button>
+        </div>
+      </div> : <button type="button" disabled={busy}
+        className="w-full rounded-xl py-2.5 text-sm font-medium text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)]"
+        onClick={() => setConfirmDelete(true)}>撤销并删除这笔</button>}
+    </>}
   </Sheet>;
 }
 
