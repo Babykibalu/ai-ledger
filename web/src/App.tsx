@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppSettings, AuthStatusResponse, TransactionDTO } from '@shared/types';
 import {
   ApiRequestError,
@@ -49,6 +49,8 @@ function writeUrlState(tab: TabId, month: string) {
 
 export default function App() {
   const themeState = useTheme();
+  const themeRef = useRef(themeState.theme);
+  themeRef.current = themeState.theme;
   const [auth, setAuth] = useState<AuthStatusResponse>();
   const [settings, setSettings] = useState<AppSettings>();
   const [serverOffline, setServerOffline] = useState(false);
@@ -74,7 +76,7 @@ export default function App() {
   useEffect(() => setUnauthorizedHandler(logout), [logout]);
   useEffect(() => {
     if (auth && !auth.authenticated) return;
-    if (serverOffline && auth && settings) return;
+    if (auth && settings) return;
     let active = true;
     const load = auth ? getSettings() : getAuthStatus();
     load.then(data => {
@@ -93,7 +95,7 @@ export default function App() {
       const isNet = err instanceof ApiRequestError && err.isNetworkError;
       if (isNet && getToken()) {
         // 已在本机解锁且无法访问云端（如未开 VPN）：直接进入本地离线记账模式
-        const cachedSettings = loadCachedSettings() ?? { ...DEFAULT_OFFLINE_SETTINGS, theme: themeState.theme };
+        const cachedSettings = loadCachedSettings() ?? { ...DEFAULT_OFFLINE_SETTINGS, theme: themeRef.current };
         const cachedProviders = loadCachedProviders() ?? { gemini: false, openai: false };
         setServerOffline(true);
         setAuth(prev => prev ?? { authenticated: true, pinConfigured: true, providers: cachedProviders });
@@ -103,17 +105,17 @@ export default function App() {
       setFailed(true);
     });
     return () => { active = false; };
-  }, [auth, settings, serverOffline, attempt, themeState.setTheme, themeState.theme]);
+  }, [auth, settings, attempt, themeState.setTheme]);
 
   const reconnectCloud = useCallback(async () => {
-    const status = await getAuthStatus(4000);
+    const status = await getAuthStatus(6500);
     if (!status.authenticated) {
       setServerOffline(false);
       setAuth(status);
       return false;
     }
     saveCachedProviders(status.providers);
-    const nextSettings = await getSettings(4000);
+    const nextSettings = await getSettings(6500);
     saveCachedSettings(nextSettings);
     themeState.setTheme(nextSettings.theme);
     setAuth(status);

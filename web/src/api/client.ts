@@ -91,6 +91,7 @@ async function request<T>(
   timeoutMs = 12_000,
 ): Promise<T> {
   const token = getToken();
+  if (!navigator.onLine) throw networkError();
   const headers = new Headers();
   if (token) headers.set('Authorization', 'Bearer ' + token);
   if (data !== undefined) headers.set('Content-Type', 'application/json');
@@ -124,7 +125,7 @@ async function request<T>(
   }
 }
 
-export const getAuthStatus = (timeoutMs = 3500) =>
+export const getAuthStatus = (timeoutMs = 6500) =>
   request<AuthStatusResponse>('/auth/status', 'GET', undefined, false, timeoutMs);
 
 export async function login(pin: string) {
@@ -148,7 +149,7 @@ const monthQuery = (month: string) => '?month=' + encodeURIComponent(month);
 const yearQuery = (year: string) => '?year=' + encodeURIComponent(year);
 
 export const createTransaction = (input: CreateTransactionInput) =>
-  request<TransactionDTO>('/transactions', 'POST', input, false, 4500);
+  request<TransactionDTO>('/transactions', 'POST', input, false, 6500);
 export const syncTransactions = (items: readonly CreateTransactionInput[]) =>
   request<{ results: IngestItemResult[] }>('/transactions/sync', 'POST', { items }, false, 10_000);
 export const getTransaction = (id: string) => request<TransactionDTO>(transactionPath(id));
@@ -161,7 +162,7 @@ export const getYearlyStats = (year: string) => request<YearlyStatsResponse>('/s
 export const getSubscriptions = () => request<{ items: SubscriptionAlert[] }>('/subscriptions');
 export const listRules = () => request<{ items: MerchantRuleDTO[] }>('/rules');
 export const deleteRule = (id: number) => request<{ ok: true }>('/rules/' + id, 'DELETE');
-export const getSettings = (timeoutMs = 3500) =>
+export const getSettings = (timeoutMs = 6500) =>
   request<AppSettings>('/settings', 'GET', undefined, false, timeoutMs);
 export const updateSettings = (input: UpdateSettingsInput) =>
   request<AppSettings>('/settings', 'PUT', input);

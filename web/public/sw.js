@@ -1,7 +1,8 @@
 const PREFIX = 'ai-ledger-shell-';
-const VERSION = PREFIX + 'v2';
-const SHELL = ['/', '/index.html', '/offline.html', '/manifest.webmanifest', '/icon.svg'];
-const NAV_TIMEOUT_MS = 1200;
+const VERSION = PREFIX + 'v3';
+// 注意：Cloudflare Workers 静态资源会把 /index.html 307 重定向到 /，因此外壳只缓存 /
+const SHELL = ['/', '/offline.html', '/manifest.webmanifest', '/icon.svg'];
+const NAV_TIMEOUT_MS = 3500;
 
 function cacheable(response) {
   return response && response.ok && response.type === 'basic' && !response.redirected &&
@@ -16,31 +17,36 @@ function extractAssetUrls(html) {
   return [...urls];
 }
 
+async function precacheAssetsFromHtml(cache, html) {
+  if (!cache || !html) return;
+  await Promise.all(extractAssetUrls(html).map(async assetPath => {
+    try {
+      const existing = await cache.match(assetPath);
+      if (existing) return;
+      const response = await fetch(assetPath, { cache: 'reload' });
+      if (cacheable(response)) await cache.put(assetPath, response);
+    } catch {
+      // 忽略单个资源预缓存失败
+    }
+  }));
+}
+
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
     const cache = await caches.open(VERSION);
-    let indexHtml = '';
+    let rootHtml = '';
     await Promise.all(SHELL.map(async path => {
       try {
-        const response = await fetch(path, { cache: 'reload', redirect: 'error' });
+        const response = await fetch(path, { cache: 'reload' });
         if (cacheable(response)) {
-          if (path === '/index.html') indexHtml = await response.clone().text();
+          if (path === '/') rootHtml = await response.clone().text();
           await cache.put(path, response);
         }
       } catch {
         // 单个预缓存失败不阻塞安装
       }
     }));
-    if (indexHtml) {
-      await Promise.all(extractAssetUrls(indexHtml).map(async assetPath => {
-        try {
-          const response = await fetch(assetPath, { cache: 'reload', redirect: 'error' });
-          if (cacheable(response)) await cache.put(assetPath, response);
-        } catch {
-          // 忽略单个静态资源预缓存失败
-        }
-      }));
-    }
+    await precacheAssetsFromHtml(cache, rootHtml);
     await self.skipWaiting();
   })());
 });
@@ -62,14 +68,19 @@ function fetchWithTimeout(request, timeoutMs) {
 
 async function serveNavigation(request) {
   const cache = await caches.open(VERSION).catch(() => null);
-  const cached = await cache?.match('/index.html') || await cache?.match('/');
+  const cached = await cache?.match('/');
 
   if (cached) {
-    // 无 VPN 时 workers.dev 可能长时间挂起：优先限时探测网络，超时立即秒开缓存壳
+    // 明确离线时 0ms 直接返回缓存壳
+    if (self.navigator && self.navigator.onLine === false) return cached;
+    // 无 VPN 时 workers.dev 可能长时间挂起：限时探测，超时直接返回本地缓存壳
     try {
       const response = await fetchWithTimeout(request, NAV_TIMEOUT_MS);
       if (cache && cacheable(response)) {
-        await cache.put('/index.html', response.clone()).catch(() => {});
+        const cloneForCache = response.clone();
+        const cloneForAssets = response.clone();
+        await cache.put('/', cloneForCache).catch(() => {});
+        cloneForAssets.text().then(html => precacheAssetsFromHtml(cache, html)).catch(() => {});
       }
       if (response.ok) return response;
     } catch {
@@ -81,7 +92,10 @@ async function serveNavigation(request) {
   try {
     const response = await fetch(request);
     if (cache && cacheable(response)) {
-      await cache.put('/index.html', response.clone()).catch(() => {});
+      const cloneForCache = response.clone();
+      const cloneForAssets = response.clone();
+      await cache.put('/', cloneForCache).catch(() => {});
+      cloneForAssets.text().then(html => precacheAssetsFromHtml(cache, html)).catch(() => {});
     }
     return response;
   } catch {
@@ -94,8 +108,7 @@ async function serveStatic(request, asset, allowed) {
   const hit = await cache?.match(request);
   if (hit) {
     if (!asset && allowed) {
-      // 清单与图标后台静默刷新
-      fetchWithTimeout(request, 3000)
+      fetchWithTimeout(request, 3500)
         .then(res => { if (cache && cacheable(res)) return cache.put(request, res); })
         .catch(() => {});
     }
