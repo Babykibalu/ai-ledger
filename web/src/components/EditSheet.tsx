@@ -4,7 +4,7 @@ import { getCategoriesForType, getDefaultCategoryForType, getSubcategories, reso
 import type { CreateTransactionInput, CustomCategory, TransactionDTO, TransactionType } from '@shared/types';
 import { deleteTransaction, updateTransaction } from '../api/client';
 import { addBankCard, BASE_PAYMENTS, isBankPayment, loadBankCards } from '../utils/bankCards';
-import { centsToYuan, parseAmount } from '../utils/format';
+import { centsToYuan, fromDateTimeLocalValue, parseAmount, toDateTimeLocalValue } from '../utils/format';
 
 export const types: Record<TransactionType, string> = {
   expense: '支出',
@@ -52,6 +52,7 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
   const [payment, setPayment] = useState(t?.payment || '微信支付');
   const [bankCards, setBankCards] = useState<string[]>(() => loadBankCards());
   const [newCard, setNewCard] = useState('');
+  const [occurredAtLocal, setOccurredAtLocal] = useState(() => toDateTimeLocalValue(t?.occurredAt));
   const [aa, setAA] = useState(t?.isAA ?? false);
   const [reimbursable, setReimbursable] = useState(t?.isReimbursable ?? false);
   const [reimburseSettled, setReimburseSettled] = useState(t?.reimburseSettled ?? false);
@@ -91,6 +92,14 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
     setNewCard('');
   }
 
+  function shiftPresetDay(daysAgo: number) {
+    const target = new Date();
+    target.setDate(target.getDate() - daysAgo);
+    const timePart = occurredAtLocal.includes('T') ? occurredAtLocal.slice(11, 16) : toDateTimeLocalValue(target).slice(11, 16);
+    const datePart = toDateTimeLocalValue(target).slice(0, 10);
+    setOccurredAtLocal(`${datePart}T${timePart}`);
+  }
+
   return <form onSubmit={async e => {
     e.preventDefault();
     const data = new FormData(e.currentTarget);
@@ -111,6 +120,7 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
       category,
       subcategory: sub,
       payment: payment.trim() || '微信支付',
+      occurredAt: fromDateTimeLocalValue(occurredAtLocal),
       remark,
       isAA: aa,
       aaSettled: aa && data.has('settled'),
@@ -220,6 +230,30 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
             </button>
           </div>
         </div>}
+      </div>
+
+      <div className="col-span-2 space-y-1.5">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="entry-time" className="block text-xs font-medium text-muted">日期与时间</label>
+          <div className="flex items-center gap-1">
+            {([['今天', 0], ['昨天', 1], ['前天', 2]] as const).map(([label, daysAgo]) => {
+              const d = new Date();
+              d.setDate(d.getDate() - daysAgo);
+              const active = occurredAtLocal.slice(0, 10) === toDateTimeLocalValue(d).slice(0, 10);
+              return <button key={label} type="button" onClick={() => shiftPresetDay(daysAgo)}
+                className={'rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ' +
+                  (active
+                    ? 'border-accent bg-[var(--accent-soft)] text-accent'
+                    : 'border-line bg-[var(--card-soft)] text-muted hover:text-ink')}>
+                {label}
+              </button>;
+            })}
+          </div>
+        </div>
+        <input id="entry-time" name="occurredAt" type="datetime-local" required
+          className={field + ' num-inline max-w-full'}
+          value={occurredAtLocal}
+          onChange={e => setOccurredAtLocal(e.target.value)} />
       </div>
 
       <div className="col-span-2 space-y-1.5">

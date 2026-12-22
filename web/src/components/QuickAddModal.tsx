@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { resolveCategory } from '@shared/categories';
 import type { CreateTransactionInput, CustomCategory, IngestResponse } from '@shared/types';
 import { ApiRequestError, createTransaction, ingest } from '../api/client';
-import { formatMoney, uuid } from '../utils/format';
+import { formatMoney, fromDateTimeLocalValue, toDateTimeLocalValue, uuid } from '../utils/format';
 import { EntryForm, field, primary, Sheet } from './EditSheet';
 
 export interface QuickAddModalProps {
@@ -46,7 +46,12 @@ export function QuickAddModal({ customCategories, isOnline = navigator.onLine, o
 
   function save(data: CreateTransactionInput) {
     return submit(async () => {
-      const input = { ...data, id: uuid(), occurredAt: new Date().toISOString(), source: 'manual' as const };
+      const input = {
+        ...data,
+        id: uuid(),
+        occurredAt: data.occurredAt || fromDateTimeLocalValue(toDateTimeLocalValue()),
+        source: 'manual' as const,
+      };
       let offline = !isOnline;
       if (!offline) {
         try { await createTransaction(input); }

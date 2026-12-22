@@ -46,6 +46,27 @@ export function dateKey(value: Date | string): string {
   return currentMonth(date) + '-' + pad(date.getDate());
 }
 
+/** 转为 <input type="datetime-local"> 使用的本地 YYYY-MM-DDTHH:mm */
+export function toDateTimeLocalValue(value?: Date | string): string {
+  const d = value ? (typeof value === 'string' ? new Date(value) : value) : new Date();
+  const safe = Number.isNaN(d.getTime()) ? new Date() : d;
+  return `${String(safe.getFullYear()).padStart(4, '0')}-${pad(safe.getMonth() + 1)}-${pad(safe.getDate())}T${pad(safe.getHours())}:${pad(safe.getMinutes())}`;
+}
+
+/** 把 datetime-local 值转成带本机时区偏移的 ISO 字符串（如 2026-12-22T15:30:00+08:00） */
+export function fromDateTimeLocalValue(localValue: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?$/.exec(localValue.trim());
+  const d = m
+    ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5]), Number(m[6] ?? 0))
+    : new Date();
+  const safe = Number.isNaN(d.getTime()) ? new Date() : d;
+  const offsetMin = -safe.getTimezoneOffset();
+  const sign = offsetMin >= 0 ? '+' : '-';
+  const absMin = Math.abs(offsetMin);
+  const tz = `${sign}${pad(Math.floor(absMin / 60))}:${pad(absMin % 60)}`;
+  return `${String(safe.getFullYear()).padStart(4, '0')}-${pad(safe.getMonth() + 1)}-${pad(safe.getDate())}T${pad(safe.getHours())}:${pad(safe.getMinutes())}:${pad(safe.getSeconds())}${tz}`;
+}
+
 export function formatRelativeDate(value: Date | string, now = new Date()): string {
   const key = dateKey(value);
   if (key === dateKey(now)) return '今天';

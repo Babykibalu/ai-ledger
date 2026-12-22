@@ -8,6 +8,7 @@
 - **快捷可报销追踪与一键核销**（[migrations/0002_reimbursable.sql](migrations/0002_reimbursable.sql)、[src/db/transactions.ts](src/db/transactions.ts)、[src/routes/transactions.ts](src/routes/transactions.ts)、[src/ai/prompts.ts](src/ai/prompts.ts)、[src/ai/providers/fallback.ts](src/ai/providers/fallback.ts)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)、[web/src/pages/LedgerPage.tsx](web/src/pages/LedgerPage.tsx)）：
   - 数据库增量新增 `is_reimbursable` / `reimburse_settled` 字段及索引；支持手动记账/编辑一键勾选「可报销 / 已报销」，AI 与语音/OCR 规则自动识别「可报销/出差/公司垫付」并区分「报销到账」收入；
   - 明细页新增跨月「待报销」筛选与汇总卡，支持一键点击「已报销」核销；CSV 导出同步追加「可报销 / 已报销」两列。
+- **新建与编辑流水支持选择/修改日期时间**（[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)、[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)、[web/src/utils/format.ts](web/src/utils/format.ts)）：支持原生日历时间选择及「今天 / 昨天 / 前天」一键快捷补记，按本机时区精确保存无偏移。
 
 ### 修复与体验优化
 - **无 VPN 真离线记账模式**（[web/public/sw.js](web/public/sw.js)、[web/index.html](web/index.html)、[web/src/api/client.ts](web/src/api/client.ts)、[web/src/App.tsx](web/src/App.tsx)、[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)）：
