@@ -2,21 +2,30 @@
 
 本文件记录自首次建库发布（`v0.1.0`）以来面向下次发版的所有改动，便于统一发布线上版本与同步 GitHub。
 
-## [Unreleased]（待发布改动，基线：`v0.1.1`）
+## [Unreleased]（待发布改动，基线：`v0.2.0`）
+
+（暂无）
+
+---
+
+## [v0.2.0] - 2026-12-23
 
 ### 新增功能
 - **快捷可报销追踪与一键核销**（[migrations/0002_reimbursable.sql](migrations/0002_reimbursable.sql)、[src/db/transactions.ts](src/db/transactions.ts)、[src/routes/transactions.ts](src/routes/transactions.ts)、[src/ai/prompts.ts](src/ai/prompts.ts)、[src/ai/providers/fallback.ts](src/ai/providers/fallback.ts)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)、[web/src/pages/LedgerPage.tsx](web/src/pages/LedgerPage.tsx)）：
   - 数据库增量新增 `is_reimbursable` / `reimburse_settled` 字段及索引；支持手动记账/编辑一键勾选「可报销 / 已报销」，AI 与语音/OCR 规则自动识别「可报销/出差/公司垫付」并区分「报销到账」收入；
   - 明细页新增跨月「待报销」筛选与汇总卡，支持一键点击「已报销」核销；CSV 导出同步追加「可报销 / 已报销」两列。
 - **新建与编辑流水支持选择/修改日期时间**（[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)、[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)、[web/src/utils/format.ts](web/src/utils/format.ts)）：支持原生日历时间选择及「今天 / 昨天 / 前天 / 此刻」一键快捷补记，按本机时区精确保存无偏移。
-- **原消费一键发起退款 & 手动记账保存后自动关闭**（[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)、[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)、[web/src/App.tsx](web/src/App.tsx)）：在任意已有支出流水的编辑弹窗中新增「记录这笔的退款（全额 / 部分）」，自动带入原金额、分类、子分类、商户与支付方式；手动记账保存后直接关闭弹窗并弹出轻提示；修复 iOS 上日期时间输入框偶发溢出右边界的样式问题。
+- **原消费一键发起退款 & 手动记账保存后自动关闭**（[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)、[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)、[web/src/App.tsx](web/src/App.tsx)）：在任意已有支出流水的编辑弹窗中新增「记录这笔的退款（全额 / 部分）」，自动带入原金额、分类、子分类、商户与支付方式；手动记账保存后直接关闭弹窗并弹出轻提示。
 
 ### 修复与体验优化
-- **无 VPN 真离线记账模式**（[web/public/sw.js](web/public/sw.js)、[web/index.html](web/index.html)、[web/src/api/client.ts](web/src/api/client.ts)、[web/src/App.tsx](web/src/App.tsx)、[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)）：
-  - Service Worker 升级至 `v2`：预缓存应用壳与静态资源，导航请求改为 1.2 秒限时探测网络，超时立即秒开缓存壳；移除国内易阻断的 Google Fonts 外链；
-  - 为接口补充超时控制与本地设置缓存，已解锁设备无法访问云端时自动进入离线模式，可直接点 `+` 手动记账并展示本地待同步流水，恢复连网/代理后自动重连并同步。
-- **iPhone 原生手机视口锁定与防缩放**（[web/index.html](web/index.html)、[web/src/index.css](web/src/index.css)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)）：锁定 440px 手机列宽与底部抽屉宽度，禁用页面双击/双指缩放与横向回弹，强制 iOS 输入框字号 ≥ 16px 彻底消除点击输入框自动放大。
+- **无 VPN 真离线记账模式**（[web/public/sw.js](web/public/sw.js)、[web/index.html](web/index.html)、[web/src/main.tsx](web/src/main.tsx)、[web/src/api/client.ts](web/src/api/client.ts)、[web/src/App.tsx](web/src/App.tsx)、[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)）：
+  - Service Worker 升级至 `v5`（启用 `updateViaCache: 'none'`）：修复 Cloudflare Assets `/index.html` 307 重定向导致的预缓存失效问题，直接缓存 `/` 并自动预缓存 `/assets/*` 静态资源；导航请求采用 3.5 秒限时探测，超时自动秒开本地缓存壳；移除国内易阻断的 Google Fonts 外链；
+  - 为接口补充超时控制与本地设置缓存，修复启动时设置加载死循环，已解锁设备无法访问云端时自动进入离线模式，可直接点 `+` 手动记账并展示本地待同步流水，恢复连网/代理后自动重连并同步。
+- **iPhone 原生手机视口锁定与防缩放**（[web/index.html](web/index.html)、[web/src/index.css](web/src/index.css)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)）：锁定 440px 手机列宽与底部抽屉宽度，禁用页面双击/双指缩放与横向回弹，强制 iOS 输入框字号 ≥ 16px 消除点击输入框自动放大，并修复 iOS 日期时间输入框右边界溢出问题。
 - **Cloudflare Smart Placement**（[wrangler.jsonc](wrangler.jsonc)、[wrangler.example.jsonc](wrangler.example.jsonc)）：启用 `"placement": { "mode": "smart" }`，降低 D1 跨区延迟并减少香港边缘节点触发 Gemini 地区限制的概率。
+
+### 文档与开源规范
+- 新增根目录 MIT [LICENSE](LICENSE)，更新 [README.md](README.md)（v0.2.0 特性、v0.1.x 升级迁移步骤与 FAQ）及 [PROJECT_STATE.md](PROJECT_STATE.md) 架构契约说明。
 
 ---
 

@@ -25,10 +25,11 @@ dist/web/     前端构建产物（Worker assets 目录，git 忽略）
 ## 环境绑定（wrangler.jsonc 已冻结）
 
 - `env.DB`（D1 `ai-ledger-db`）、`env.ASSETS`（静态资源）
-- vars：`AI_PROVIDER`(auto) `GEMINI_MODEL` `OPENAI_MODEL` `OPENAI_BASE_URL` `DAILY_AI_LIMIT`(50)
+- `placement: { mode: "smart" }`（减少 D1 跨区延迟并降低香港边缘节点命中 Gemini 地区限制的概率）
+- vars：`AI_PROVIDER`(auto) `GEMINI_MODEL`(`gemini-3.5-flash-lite`) `OPENAI_MODEL`(`gpt-4o-mini`) `OPENAI_BASE_URL` `DAILY_AI_LIMIT`(50)
 - secrets（`.dev.vars` / `wrangler secret put`）：`APP_ACCESS_PIN`、`API_BEARER_TOKEN`、`GEMINI_API_KEY`、`OPENAI_API_KEY`
 - `run_worker_first: ["/api/*", "/robots.txt", "/health"]`，其余路径走 SPA 回落。
-- 注意：`database_id` 为全 0 占位，仅本地可用；首次上线执行 `wrangler d1 create ai-ledger-db` 后替换。
+- 注意：`wrangler.example.jsonc` 中 `database_id` 为全 0 占位，`wrangler.jsonc` 已被 `.gitignore` 忽略；运行 `npm run setup` 或 `wrangler d1 create ai-ledger-db` 自动写入真实 ID。
 - `src/env.ts` 已定义 `Env` 接口（DB: D1Database, ASSETS: Fetcher, 上述 vars/secrets）。
 
 ## 冻结的 API 契约
@@ -51,27 +52,29 @@ dist/web/     前端构建产物（Worker assets 目录，git 忽略）
 | GET | `/api/transactions/:id` | App | — | `TransactionDTO` |
 | PATCH | `/api/transactions/:id` | App | `UpdateTransactionInput` | `TransactionDTO`（改分类时自动学习 merchant_rules，needsReview 置 false） |
 | DELETE | `/api/transactions/:id` | App | — | `{ ok: true }` |
-| GET | `/api/stats?month=YYYY-MM` | App | — | `StatsResponse` |
+| GET | `/api/stats?month=YYYY-MM` | App | — | `StatsResponse`（含日均/单均/周环比/待报销汇总） |
+| GET | `/api/stats/year?year=YYYY` | App | — | `YearlyStatsResponse`（年度 12 个月聚合与待报销汇总） |
 | GET | `/api/subscriptions` | App | — | `{ items: SubscriptionAlert[] }` |
 | GET | `/api/rules` | App | — | `{ items: MerchantRuleDTO[] }` |
 | DELETE | `/api/rules/:id` | App | — | `{ ok: true }` |
 | GET | `/api/settings` | App | — | `AppSettings` |
 | PUT | `/api/settings` | App | `UpdateSettingsInput` | `AppSettings` |
 | POST | `/api/assistant/chat` | App | `AssistantChatRequest` | `AssistantChatResponse` |
-| GET | `/api/export?month=YYYY-MM` | App | — | CSV（text/csv, UTF-8 BOM） |
+| GET | `/api/export?month=YYYY-MM` 或 `?year=YYYY` | App | — | CSV（text/csv, UTF-8 BOM，含可报销/已报销列） |
 
 约定：
-- DB 列 snake_case ↔ DTO camelCase；`needs_review/is_aa/aa_settled` 0/1 ↔ boolean。
+- DB 列 snake_case ↔ DTO camelCase；`needs_review/is_aa/aa_settled/is_reimbursable/reimburse_settled` 0/1 ↔ boolean。
+- `GET /api/transactions` 支持 `reimbursable=pending|settled|all`（不传 `month` 时可跨月查询全部待报销）。
 - `settings.value` 为 JSON 字符串（`theme` → `"apple"`、`monthly_budget_cents` → `400000`、`custom_categories` → `[]`）。
 - `dedup_key` 建议：`sha1(amountCents|merchant|occurredAt 精确到分钟)`；冲突则返回 `status:'duplicate'`。
 - AI 解析失败/额度超限（`ai_usage_daily`，上限 `DAILY_AI_LIMIT`）时降级 `fallback`（正则 + merchant_rules），并 `needsReview=true`。
 - 开发期 CORS 不需要（Vite 代理 `/api` → 8787）。
 
-## 数据库（migrations/0001_init.sql，已本地验证）
+## 数据库（migrations/0001_init.sql + 0002_reimbursable.sql）
 
 | 表 | 说明 |
 | :-- | :-- |
-| `transactions` | 账单。`type` CHECK(expense/income/transfer/refund)；`dedup_key` UNIQUE；索引 occurred_at/type/category/needs_review；`category` 存分类 id |
+| `transactions` | 账单。`type` CHECK(expense/income/transfer/refund)；`dedup_key` UNIQUE；`0002_reimbursable.sql` 增量追加 `is_reimbursable` / `reimburse_settled` 及联合索引 `idx_transactions_reimbursable`；索引 occurred_at/type/category/needs_review；`category` 存分类 id |
 | `merchant_rules` | 商户→分类学习规则，`merchant_pattern` UNIQUE，`hit_count` 命中次数 |
 | `settings` | KV；默认 theme/monthly_budget_cents/currency/ai_provider/custom_categories |
 | `ai_usage_daily` | 每日 AI 调用计数，`day` 为 `YYYY-MM-DD`（Asia/Shanghai） |
