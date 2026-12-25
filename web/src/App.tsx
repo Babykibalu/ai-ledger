@@ -256,7 +256,7 @@ function Dashboard(props: Pick<SettingsPageProps,
         onOpenQuickAdd={() => setQuickAddOpen(true)} onSelectTransaction={setEditingTx} />}
       {tab === 'stats' && <StatsPage {...common} customCategories={customCategories} refreshKey={refreshKey}
         excludeReimbursable={excludeReimbursable} onExcludeReimbursableChange={handleExcludeReimbursableChange}
-        onInspectPayment={handleInspectPayment} />}
+        onInspectPayment={handleInspectPayment} onSelectTransaction={setEditingTx} />}
       {tab === 'assistant' && <AssistantPage {...common} />}
       {tab === 'settings' && <SettingsPage {...props} {...queueProps}
         onRemoveOfflineItem={offline.removeItem} onToast={setToast} />}

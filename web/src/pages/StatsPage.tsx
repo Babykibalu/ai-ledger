@@ -10,11 +10,13 @@ import type {
   StatsResponse,
   SubscriptionAlert,
   TopMerchantItem,
+  TransactionDTO,
   YearlyStatsResponse,
 } from '@shared/types';
 import { resolveCategory } from '@shared/categories';
 import { exportCsv, exportYearCsv, getStats, getSubscriptions, getYearlyStats } from '../api/client';
 import { BudgetRing } from '../components/BudgetRing';
+import { CategoryDetailSheet } from '../components/CategoryDetailSheet';
 import { MoneyDisplay } from '../components/MoneyDisplay';
 import { TrendLineChart, type TrendPoint } from '../components/TrendLineChart';
 import { addMonths, dateKey, formatMoney as money } from '../utils/format';
@@ -26,6 +28,7 @@ export interface StatsPageProps {
   excludeReimbursable: boolean;
   onExcludeReimbursableChange: (value: boolean) => void;
   onInspectPayment?: (payment: string) => void;
+  onSelectTransaction?: (tx: TransactionDTO) => void;
   refreshKey: number;
   onToast: (message: string) => void;
 }
@@ -117,12 +120,14 @@ function CategoryDonut({
   customCategories,
   selected,
   onSelect,
+  onInspect,
   title,
 }: {
   categories: readonly CategoryBreakdownItem[];
   customCategories: readonly CustomCategory[];
   selected: string;
   onSelect: (id: string) => void;
+  onInspect: (id: string) => void;
   title: string;
 }) {
   const total = categories.reduce((sum, item) => sum + Math.max(0, item.amountCents), 0);
@@ -137,7 +142,10 @@ function CategoryDonut({
   const count = slices.reduce((sum, item) => sum + item.count, 0);
 
   return <section className="card space-y-4">
-    <h2 className="text-base font-semibold">{title}</h2>
+    <div className="flex items-center justify-between gap-2">
+      <h2 className="text-base font-semibold">{title}</h2>
+      {slices.length > 0 && <span className="text-[11px] text-muted">点项目看明细</span>}
+    </div>
     {total > 0 ? <div className="relative mx-auto size-44">
       <svg viewBox="0 0 120 120" className="size-full -rotate-90" aria-hidden="true">
         {slices.filter(item => item.share > 0).map(item =>
@@ -145,27 +153,31 @@ function CategoryDonut({
             stroke={item.color} strokeWidth={focus === item ? 17 : 12}
             strokeDasharray={item.share + ' 100'} strokeDashoffset={-item.start}
             opacity={!focus || focus === item ? 1 : 0.25} className="cursor-pointer transition-[stroke-width,opacity] duration-150"
-            onClick={() => onSelect(item.category)}>
+            onClick={() => {
+              if (selected === item.category) onInspect(item.category);
+              else onSelect(item.category);
+            }}>
             <title>{item.name} {item.share.toFixed(1)}%</title>
           </circle>)}
       </svg>
       <div aria-live="polite" className="pointer-events-none absolute inset-9 grid content-center text-center">
         <span className="truncate text-[11px] text-muted">{focus?.name ?? '分类合计'}</span>
         <MoneyDisplay cents={focus?.amountCents ?? total} className="mt-0.5 justify-center text-base font-semibold" />
-        <small className="text-[11px] text-muted">{focus?.count ?? count} 笔</small>
+        <small className="text-[11px] text-muted">{focus ? `${focus.count} 笔 · 再点看明细` : `${count} 笔`}</small>
       </div>
     </div> : <p className="text-muted">暂无正支出记录</p>}
 
     <div className="space-y-1.5">
-      {slices.map(item => <button key={item.category} type="button" aria-pressed={focus === item}
-        className="block w-full space-y-1.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[var(--card-soft)] aria-pressed:bg-[var(--accent-soft)]"
-        onClick={() => onSelect(item.category)}>
+      {slices.map(item => <button key={item.category} type="button"
+        className="block w-full space-y-1.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-[var(--card-soft)]"
+        onClick={() => onInspect(item.category)}>
         <div className="flex items-center gap-2">
           <span className="size-2.5 shrink-0 rounded-full" style={{ background: item.color }} aria-hidden="true" />
           <span className="min-w-0 flex-1 truncate font-medium">{item.name}</span>
           <span className="shrink-0 text-xs text-muted">{item.count} 笔</span>
           <span className="num-inline w-11 shrink-0 text-right text-xs text-muted">{item.share.toFixed(1)}%</span>
           <b className="num-inline min-w-[70px] shrink-0 text-right font-semibold">{money(item.amountCents)}</b>
+          <ChevronRight size={14} className="shrink-0 text-muted" aria-hidden="true" />
         </div>
         <div className="h-1.5 overflow-hidden rounded-full bg-[var(--card-soft)]">
           <div className="h-full rounded-full transition-[width] duration-300"
@@ -372,6 +384,7 @@ export function StatsPage({
   excludeReimbursable,
   onExcludeReimbursableChange,
   onInspectPayment,
+  onSelectTransaction,
   refreshKey,
   onToast,
 }: StatsPageProps) {
@@ -383,6 +396,7 @@ export function StatsPage({
   const [yearly, setYearly] = useState<YearlyStatsResponse>();
   const [alerts, setAlerts] = useState<SubscriptionAlert[]>([]);
   const [selected, setSelected] = useState('');
+  const [detailCategory, setDetailCategory] = useState('');
   const [exporting, setExporting] = useState(false);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -630,9 +644,22 @@ export function StatsPage({
       </section>
 
       <CategoryDonut title="年度支出构成" categories={yearly.categories}
-        customCategories={customCategories} selected={selected} onSelect={toggleCategory} />
+        customCategories={customCategories} selected={selected} onSelect={toggleCategory}
+        onInspect={setDetailCategory} />
       <PaymentBreakdownCard title="年度账户与银行卡支出" items={yearly.payments ?? []} />
       <TopMerchantsCard title="年度高频商户" items={yearly.topMerchants} />
+      {detailCategory && <CategoryDetailSheet
+        categoryId={detailCategory}
+        periodMode="year"
+        periodValue={year}
+        customCategories={customCategories}
+        excludeReimbursable={excludeReimbursable}
+        onExcludeReimbursableChange={onExcludeReimbursableChange}
+        refreshKey={refreshKey}
+        onSelectTransaction={onSelectTransaction}
+        onClose={() => setDetailCategory('')}
+        onToast={onToast}
+      />}
     </div>;
   }
 
@@ -810,7 +837,8 @@ export function StatsPage({
     </section>
 
     <CategoryDonut title="支出构成" categories={stats.categories}
-      customCategories={customCategories} selected={selected} onSelect={toggleCategory} />
+      customCategories={customCategories} selected={selected} onSelect={toggleCategory}
+      onInspect={setDetailCategory} />
     <PaymentBreakdownCard title="本月账户与银行卡支出" items={stats.payments ?? []}
       onInspectPayment={onInspectPayment} />
     <TopMerchantsCard title="高频商户" items={stats.topMerchants} />
@@ -833,6 +861,18 @@ export function StatsPage({
         </div>)}
       </div>
     </section>
+    {detailCategory && <CategoryDetailSheet
+      categoryId={detailCategory}
+      periodMode="month"
+      periodValue={month}
+      customCategories={customCategories}
+      excludeReimbursable={excludeReimbursable}
+      onExcludeReimbursableChange={onExcludeReimbursableChange}
+      refreshKey={refreshKey}
+      onSelectTransaction={onSelectTransaction}
+      onClose={() => setDetailCategory('')}
+      onToast={onToast}
+    />}
   </div>;
 }
 

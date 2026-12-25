@@ -391,12 +391,15 @@ export interface LoginResponse {
 /** GET /api/transactions 查询参数 */
 export interface ListTransactionsQuery {
   month?: string;
+  year?: string;
   type?: TransactionType;
   category?: string;
   payment?: string;
   needsReview?: boolean;
   isAA?: boolean;
   reimbursable?: 'pending' | 'settled' | 'all';
+  excludeReimbursable?: boolean;
+  spendingOnly?: boolean;
   q?: string;
   limit?: number;
   offset?: number;

@@ -13,27 +13,33 @@ import type { AppEnv } from '../env';
 import { requireAuth } from '../middleware/auth';
 import { normalizeCreateInput, normalizeUpdateInput, TX_TYPES } from '../services/ledger';
 import { HttpError, apiError, readJsonObject } from '../utils/http';
-import { isValidMonth } from '../utils/time';
+import { isValidMonth, isValidYear } from '../utils/time';
 
 export const transactionRoutes = new Hono<AppEnv>();
 
 transactionRoutes.get('/', requireAuth, async (c) => {
   const q = c.req.query();
   if (q.month && !isValidMonth(q.month)) throw new HttpError(400, 'month 格式应为 YYYY-MM', 'INVALID_MONTH');
+  if (q.year && !isValidYear(q.year)) throw new HttpError(400, 'year 格式应为 YYYY', 'INVALID_YEAR');
   if (q.type && !TX_TYPES.includes(q.type as TransactionType)) throw new HttpError(400, 'type 非法', 'INVALID_TYPE');
   const limit = Math.min(500, Math.max(1, Number.parseInt(q.limit ?? '50', 10) || 50));
   const offset = Math.max(0, Number.parseInt(q.offset ?? '0', 10) || 0);
   const needsReview = q.needsReview === 'true' || q.needsReview === '1' ? true : q.needsReview === 'false' || q.needsReview === '0' ? false : undefined;
   const isAA = q.isAA === 'true' || q.isAA === '1' ? true : q.isAA === 'false' || q.isAA === '0' ? false : undefined;
   const reimbursable = q.reimbursable === 'pending' || q.reimbursable === 'settled' || q.reimbursable === 'all' ? q.reimbursable : undefined;
+  const excludeReimbursable = q.excludeReimbursable === 'true' || q.excludeReimbursable === '1' ? true : undefined;
+  const spendingOnly = q.spendingOnly === 'true' || q.spendingOnly === '1' ? true : undefined;
   const res: ListTransactionsResponse = await listTransactions(c.env.DB, {
     month: q.month || undefined,
+    year: q.year || undefined,
     type: (q.type as TransactionType) || undefined,
     category: q.category || undefined,
     payment: q.payment?.trim().slice(0, 30) || undefined,
     needsReview,
     isAA,
     reimbursable,
+    excludeReimbursable,
+    spendingOnly,
     q: q.q?.trim().slice(0, 50) || undefined,
     limit,
     offset,

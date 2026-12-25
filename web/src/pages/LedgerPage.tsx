@@ -139,6 +139,7 @@ export function LedgerPage(props: LedgerPageProps) {
             month,
             type: type || undefined,
             payment: paymentFilter || undefined,
+            excludeReimbursable: excludeReimbursable || undefined,
             q: q.trim() || undefined,
             limit: 30,
             offset,
@@ -169,7 +170,7 @@ export function LedgerPage(props: LedgerPageProps) {
       if (isOnline && type !== 'debts') void load(0, request);
     }, q ? 250 : 0);
     return () => { version.current++; window.clearTimeout(timer); };
-  }, [month, type, paymentFilter, q, refreshKey, retry, isOnline]);
+  }, [month, type, paymentFilter, excludeReimbursable, q, refreshKey, retry, isOnline]);
 
   async function settleAA(tx: TransactionDTO) {
     setSaving(tx.id);
@@ -449,6 +450,14 @@ export function LedgerPage(props: LedgerPageProps) {
           </button>;
         })}
       </div>
+
+      {excludeReimbursable && type !== 'reimbursable' && type !== 'debts' && <div className="flex items-center justify-between gap-2 rounded-2xl border border-line bg-[var(--card-soft)] px-3.5 py-2 text-xs">
+        <span className="font-medium text-muted">流水列表已隐藏可报销垫付（仅看个人自付）</span>
+        <button type="button" className="shrink-0 font-semibold text-accent hover:underline"
+          onClick={() => onExcludeReimbursableChange(false)}>
+          显示全部
+        </button>
+      </div>}
 
       {paymentFilter && type !== 'reimbursable' && type !== 'debts' && <div className="flex items-center justify-between gap-2 rounded-2xl border border-accent/35 bg-[var(--accent-soft)] px-3.5 py-2 text-xs">
         <span className="inline-flex items-center gap-1.5 font-medium text-ink">

@@ -184,8 +184,14 @@ export async function listTransactions(
     const { start, end } = monthRange(q.month);
     where.push('occurred_at >= ? AND occurred_at < ?');
     params.push(start, end);
+  } else if (q.year) {
+    const { start, end } = yearRange(q.year);
+    where.push('occurred_at >= ? AND occurred_at < ?');
+    params.push(start, end);
   }
-  if (q.type) {
+  if (q.spendingOnly) {
+    where.push("type IN ('expense', 'refund')");
+  } else if (q.type) {
     where.push('type = ?');
     params.push(q.type);
   }
@@ -211,6 +217,9 @@ export async function listTransactions(
     where.push('is_reimbursable = 1 AND reimburse_settled = 1');
   } else if (q.reimbursable === 'all') {
     where.push('is_reimbursable = 1');
+  }
+  if (q.excludeReimbursable) {
+    where.push('is_reimbursable = 0');
   }
   if (q.q) {
     where.push("(merchant LIKE ? ESCAPE '\\' OR remark LIKE ? ESCAPE '\\' OR subcategory LIKE ? ESCAPE '\\')");
