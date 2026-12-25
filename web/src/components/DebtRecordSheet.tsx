@@ -153,7 +153,7 @@ export function DebtRecordSheet({
         <div className="space-y-1.5">
           <label htmlFor="debt-person" className="block text-xs font-medium text-muted">往来对象</label>
           <input ref={personRef} id="debt-person" className={field} autoComplete="off" required
-            placeholder="例如：xyh、同事小王…" value={person} onChange={e => setPerson(e.target.value)} />
+            placeholder="例如：朋友小明、同事小王…" value={person} onChange={e => setPerson(e.target.value)} />
           {knownPeople.length > 0 && <div className="flex flex-wrap gap-1.5 pt-0.5">
             {knownPeople.slice(0, 8).map(name => <button key={name} type="button"
               onClick={() => setPerson(name)}

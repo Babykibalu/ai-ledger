@@ -2,22 +2,24 @@
 
 本文件记录自首次建库发布（`v0.1.0`）以来面向下次发版的所有改动，便于统一发布线上版本与同步 GitHub。
 
-## [Unreleased]（待发布改动，基线：`v0.2.0`）
+## [v0.3.0] - 2026-12-25
 
 ### 新增功能与重构
-- **报销池（独立总账余额模式）**（[migrations/0003_reimburse_payouts.sql](migrations/0003_reimburse_payouts.sql)、[src/db/reimbursements.ts](src/db/reimbursements.ts)、[src/routes/reimbursements.ts](src/routes/reimbursements.ts)、[src/services/stats.ts](src/services/stats.ts)、[web/src/components/ReimbursePayoutSheet.tsx](web/src/components/ReimbursePayoutSheet.tsx)、[web/src/pages/LedgerPage.tsx](web/src/pages/LedgerPage.tsx)、[web/src/pages/StatsPage.tsx](web/src/pages/StatsPage.tsx)）：
+- **报销池（独立总账余额模式）**（[migrations/0003_reimburse_payouts.sql](migrations/0003_reimburse_payouts.sql)、[migrations/0004_reimburse_backfill.sql](migrations/0004_reimburse_backfill.sql)、[src/db/reimbursements.ts](src/db/reimbursements.ts)、[src/routes/reimbursements.ts](src/routes/reimbursements.ts)、[web/src/components/ReimbursePayoutSheet.tsx](web/src/components/ReimbursePayoutSheet.tsx)）：
   - 新增 `reimburse_payouts` 独立报销到账表与 `/api/reimbursements` 全套 CRUD 接口，报销回款独立核算、不计入月/年收入也不冲减月/年消费；
-  - 彻底解决「公司统一打款只覆盖部分消费、无法对应具体账单，且报销金额可能高于已记消费」的痛点：平时消费仅需勾选「可报销（计入报销池）」，公司统一打款时直接登记实收金额（不限上限），系统自动连续核算「尚待报销 / 已结平 / 多报盈余」三种状态；
-  - 明细页「报销」视图升级为报销池总账卡片 +「垫付消费 / 到账记录」双栏切换（支持编辑与删除到账记录）；月报/年报与 AI 财务管家同步展示报销池状态；
-  - 新增幂等数据迁移 [migrations/0004_reimburse_backfill.sql](migrations/0004_reimburse_backfill.sql) 与自动防呆：自动回溯归集历史备注/商户含「报销」的支出与旧版「报销收款」记录；后续手动填写备注含「可报销」自动点亮开关，手动或快捷指令录入「报销到账」自动分流至独立报销池（不混入月/年收入）。
-- **个人自付统计视角、银行卡账单、借还往来账本、快捷高频模板与月末预测**（[migrations/0005_debt_records.sql](migrations/0005_debt_records.sql)、[src/db/debts.ts](src/db/debts.ts)、[src/routes/debts.ts](src/routes/debts.ts)、[src/db/transactions.ts](src/db/transactions.ts)、[src/services/stats.ts](src/services/stats.ts)、[web/src/utils/quickTemplates.ts](web/src/utils/quickTemplates.ts)、[web/src/components/DebtRecordSheet.tsx](web/src/components/DebtRecordSheet.tsx)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)、[web/src/pages/LedgerPage.tsx](web/src/pages/LedgerPage.tsx)、[web/src/pages/StatsPage.tsx](web/src/pages/StatsPage.tsx)）：
-  - **剔除可报销 / 仅看个人自付**：明细页与统计页（月报 & 年报）新增联动开关，开启后预算进度、日均/单均、环同比、分类、银行卡分布、商户与月末预测均剔除可报销垫付支出；
-  - **记住常用支付方式 + 快捷高频模板**：自动记住上次及各分类常用银行卡/支付方式，并根据近期真实消费自动生成「常用一键填」快捷胶囊，点一下再输金额即可入账；
-  - **按银行卡 / 支付方式统计与穿透**：月报与年报新增支付方式分布卡片，月报点击任意支付方式可直接跳转明细页筛选对应流水；
-  - **借还 / AA 往来独立追踪**：新增 `debt_records` 表与 `/api/debts` 接口，支持「借出 / 收到还款 / 借入 / 归还借款」按人核算净余额与分次还清，明细页新增「借还」视图（含一键「记还款 / 记归还」与待结算 AA 汇总），不扭曲日常消费收入报表；
-  - **月末消费预测 + 大额异常提示**：月报新增按当前日均节奏估算的月末总支出与预算结余/超支预警，并自动列出本月单笔大额异常消费；
-  - **消费项目支出明细下钻**（[web/src/components/CategoryDetailSheet.tsx](web/src/components/CategoryDetailSheet.tsx)）：月报与年报点击任意消费分类可直接弹出该分类全部支出/退款明细，支持实时切换「剔除可报销」、按时间/金额排序、按子细项二次筛选以及点击单笔直接编辑；明细页在「仅看自付」模式下同步过滤可报销流水；
-  - **财务报表「支出 / 收入」双视角切换**（[src/db/transactions.ts](src/db/transactions.ts)、[src/services/stats.ts](src/services/stats.ts)、[web/src/pages/StatsPage.tsx](web/src/pages/StatsPage.tsx)）：月报与年报均支持一键切换至「收入」视角，查看总收入、入账笔数、笔均、环比/同比、收入趋势图、收入来源构成（支持点击下钻查看收入明细）及入账账户分布；Service Worker 升级至 `v10`。
+  - 平时消费只需勾选「可报销（计入报销池）」，公司统一打款时直接登记实收金额（不限上限），系统自动连续核算「尚待报销 / 已结平 / 多报盈余」三种状态；
+  - 新增幂等历史回溯迁移与自动防呆：自动归集历史备注/商户含「报销」的支出与旧版报销收款记录；后续手动填写备注含「可报销」自动点亮开关，手动或快捷指令录入「报销到账」自动分流至独立报销池。
+- **「借还 / AA 往来」独立账本**（[migrations/0005_debt_records.sql](migrations/0005_debt_records.sql)、[src/db/debts.ts](src/db/debts.ts)、[src/routes/debts.ts](src/routes/debts.ts)、[web/src/components/DebtRecordSheet.tsx](web/src/components/DebtRecordSheet.tsx)）：
+  - 新增独立 `debt_records` 表与 `/api/debts` 接口，支持「借出 / 收到还款 / 借入 / 归还借款」按人核算净余额与分次还清，不扭曲日常消费与收入报表；
+  - 明细页新增「借还」筛选视图（按人汇总 + 往来流水 + 一键「记还款 / 记归还」+ AA 分摊待收汇总），统计页与 AI 管家同步可见。
+- **财务报表全面升级**（[src/db/transactions.ts](src/db/transactions.ts)、[src/services/stats.ts](src/services/stats.ts)、[web/src/pages/StatsPage.tsx](web/src/pages/StatsPage.tsx)、[web/src/components/CategoryDetailSheet.tsx](web/src/components/CategoryDetailSheet.tsx)）：
+  - **「支出统计 / 收入统计」双视角切换**：月报与年报均支持一键切到收入视角，查看总收入、入账笔数、笔均、环比/同比、收入趋势图、收入来源构成及入账账户分布；
+  - **「含可报销 / 个人自付」联动开关**：明细页与统计页（月报 & 年报）一键剔除可报销垫付，预算进度、日均/单均、环同比、趋势图、分类、银行卡分布、月末预测与流水列表同步过滤；
+  - **消费 / 收入项目明细下钻**：月报与年报点击任意分类即可弹出完整流水抽屉，支持实时切换「剔除可报销」、按时间/金额排序、按子细项二次筛选及点击直接编辑；
+  - **按银行卡 / 支付方式统计与穿透**：月报与年报新增账户分布卡片，月报点击账户直接跳回明细页筛选对应流水；
+  - **月末消费预测 + 大额异常提示**：月报按当前日均节奏估算月末总支出与预算结余/超支预警，并高亮本月单笔大额消费。
+- **高频记账效率优化**（[web/src/utils/quickTemplates.ts](web/src/utils/quickTemplates.ts)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)）：
+  - 自动记住上次及各分类常用银行卡/支付方式，并根据近期真实消费自动生成「常用一键填」快捷胶囊，点一下再输金额即可入账；Service Worker 升级至 `v10`。
 
 ---
 

@@ -52,8 +52,12 @@ dist/web/     前端构建产物（Worker assets 目录，git 忽略）
 | GET | `/api/transactions/:id` | App | — | `TransactionDTO` |
 | PATCH | `/api/transactions/:id` | App | `UpdateTransactionInput` | `TransactionDTO`（改分类时自动学习 merchant_rules，needsReview 置 false） |
 | DELETE | `/api/transactions/:id` | App | — | `{ ok: true }` |
-| GET | `/api/stats?month=YYYY-MM` | App | — | `StatsResponse`（含日均/单均/周环比/待报销汇总） |
-| GET | `/api/stats/year?year=YYYY` | App | — | `YearlyStatsResponse`（年度 12 个月聚合与待报销汇总） |
+| GET | `/api/stats?month=YYYY-MM` | App | query: `excludeReimbursable=1`（可选） | `StatsResponse`（含支出/收入双维度、日均/单均/环同比、账户分布、大额提醒、报销池与借还汇总） |
+| GET | `/api/stats/year?year=YYYY` | App | query: `excludeReimbursable=1`（可选） | `YearlyStatsResponse`（年度 12 个月收支聚合、账户分布、报销池与借还汇总） |
+| GET | `/api/reimbursements` | App | — | `ReimburseSummaryResponse`（独立报销池总账及到账记录列表） |
+| POST/PATCH/DELETE | `/api/reimbursements/payouts[/:id]` | App | `Create/UpdateReimbursePayoutInput` | `ReimbursePayoutDTO` / `{ ok: true }` |
+| GET | `/api/debts` | App | — | `DebtSummaryResponse`（独立借还账本按人余额汇总及流水） |
+| POST/PATCH/DELETE | `/api/debts/records[/:id]` | App | `Create/UpdateDebtRecordInput` | `DebtRecordDTO` / `{ ok: true }` |
 | GET | `/api/subscriptions` | App | — | `{ items: SubscriptionAlert[] }` |
 | GET | `/api/rules` | App | — | `{ items: MerchantRuleDTO[] }` |
 | DELETE | `/api/rules/:id` | App | — | `{ ok: true }` |
@@ -64,17 +68,19 @@ dist/web/     前端构建产物（Worker assets 目录，git 忽略）
 
 约定：
 - DB 列 snake_case ↔ DTO camelCase；`needs_review/is_aa/aa_settled/is_reimbursable/reimburse_settled` 0/1 ↔ boolean。
-- `GET /api/transactions` 支持 `reimbursable=pending|settled|all`（不传 `month` 时可跨月查询全部待报销）。
+- `GET /api/transactions` 支持 `month` / `year`、`category`、`payment`、`spendingOnly=1`、`excludeReimbursable=1`、`isAA`、`reimbursable=pending|settled|all`（不传 `month` 时可跨月查询）。
 - `settings.value` 为 JSON 字符串（`theme` → `"apple"`、`monthly_budget_cents` → `400000`、`custom_categories` → `[]`）。
 - `dedup_key` 建议：`sha1(amountCents|merchant|occurredAt 精确到分钟)`；冲突则返回 `status:'duplicate'`。
 - AI 解析失败/额度超限（`ai_usage_daily`，上限 `DAILY_AI_LIMIT`）时降级 `fallback`（正则 + merchant_rules），并 `needsReview=true`。
 - 开发期 CORS 不需要（Vite 代理 `/api` → 8787）。
 
-## 数据库（migrations/0001_init.sql + 0002_reimbursable.sql）
+## 数据库（migrations/0001_init.sql ~ 0005_debt_records.sql）
 
 | 表 | 说明 |
 | :-- | :-- |
 | `transactions` | 账单。`type` CHECK(expense/income/transfer/refund)；`dedup_key` UNIQUE；`0002_reimbursable.sql` 增量追加 `is_reimbursable` / `reimburse_settled` 及联合索引 `idx_transactions_reimbursable`；索引 occurred_at/type/category/needs_review；`category` 存分类 id |
+| `reimburse_payouts` | 独立报销到账表（`0003_reimburse_payouts.sql`），与可报销消费共同核算报销池余额，不计入月/年收入；`0004_reimburse_backfill.sql` 幂等回溯历史报销记录 |
+| `debt_records` | 独立借还 / AA 往来账本（`0005_debt_records.sql`），`direction` CHECK(lend/repay/borrow/return)，按人核算净余额，不计入月/年收支 |
 | `merchant_rules` | 商户→分类学习规则，`merchant_pattern` UNIQUE，`hit_count` 命中次数 |
 | `settings` | KV；默认 theme/monthly_budget_cents/currency/ai_provider/custom_categories |
 | `ai_usage_daily` | 每日 AI 调用计数，`day` 为 `YYYY-MM-DD`（Asia/Shanghai） |
