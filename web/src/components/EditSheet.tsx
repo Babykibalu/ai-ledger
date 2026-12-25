@@ -55,8 +55,15 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
   const [occurredAtLocal, setOccurredAtLocal] = useState(() => toDateTimeLocalValue(t?.occurredAt));
   const [aa, setAA] = useState(t?.isAA ?? false);
   const [reimbursable, setReimbursable] = useState(t?.isReimbursable ?? false);
+  const [remarkText, setRemarkText] = useState(t?.remark ?? '');
   const [error, setError] = useState('');
   const amountRef = useRef<HTMLInputElement>(null);
+  const reimbManualRef = useRef(false);
+
+  const REIMB_HINT_RE = /可报销|待报销|要报销|走报销|公司垫付|公费|报销/;
+  const NOT_REIMB_RE = /不可报销|不能报销|不报销|无法报销|自费/;
+  const isReimbursePayoutSelection = !t && txType === 'income' && category === 'reimburse'
+    && sub !== 'AA 收款' && sub !== '闲置二手';
 
   const categories = getCategoriesForType(txType, customCategories);
   const subs = getSubcategories(category, customCategories);
@@ -195,6 +202,10 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
         </div>
       </div>
 
+      {isReimbursePayoutSelection && <p className="col-span-2 rounded-xl border border-accent/35 bg-[var(--accent-soft)] px-3 py-2 text-xs text-ink">
+        已识别为报销到账：保存后将自动存入「独立报销池」，不计入月/年收入。
+      </p>}
+
       {subs.length > 0 && <div className="col-span-2 space-y-2">
         <span className="block text-xs font-medium text-muted">快捷细项（点选后可免填商户）</span>
         <div className="flex flex-wrap gap-1.5">
@@ -272,14 +283,25 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
       <div className="col-span-2 space-y-1.5">
         <label htmlFor="entry-remark" className="block text-xs font-medium text-muted">备注（选填）</label>
         <input id="entry-remark" className={field} name="remark" autoComplete="off"
-          placeholder="可补充同行人、优惠等说明…" defaultValue={t?.remark} />
+          placeholder="可补充同行人、优惠等说明（填「可报销」将自动打开开关）…" value={remarkText}
+          onChange={e => {
+            const next = e.target.value;
+            setRemarkText(next);
+            if (txType === 'expense' && !reimbManualRef.current
+              && REIMB_HINT_RE.test(next) && !NOT_REIMB_RE.test(next)) {
+              setReimbursable(true);
+            }
+          }} />
       </div>
 
       <div className="col-span-2 flex flex-wrap gap-2">
         {txType === 'expense' && <label className={'inset-surface inline-flex cursor-pointer items-center gap-2 border px-3.5 py-2 text-xs font-medium transition-colors ' +
           (reimbursable ? 'border-amber-500/60 bg-amber-500/12 text-ink' : 'border-line')}>
           <input role="switch" type="checkbox" checked={reimbursable}
-            onChange={e => setReimbursable(e.target.checked)} />
+            onChange={e => {
+              reimbManualRef.current = true;
+              setReimbursable(e.target.checked);
+            }} />
           <span>可报销（计入报销池）</span>
         </label>}
         <label className="inset-surface inline-flex cursor-pointer items-center gap-2 border border-line px-3.5 py-2 text-xs font-medium">

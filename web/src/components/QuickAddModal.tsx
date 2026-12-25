@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { resolveCategory } from '@shared/categories';
 import type { CreateTransactionInput, CustomCategory, IngestResponse } from '@shared/types';
-import { ApiRequestError, createTransaction, ingest } from '../api/client';
+import { ApiRequestError, createReimbursePayout, createTransaction, ingest } from '../api/client';
 import { formatMoney, fromDateTimeLocalValue, toDateTimeLocalValue, uuid } from '../utils/format';
 import { EntryForm, field, primary, Sheet } from './EditSheet';
 
@@ -47,10 +47,36 @@ export function QuickAddModal({ customCategories, isOnline = navigator.onLine, o
 
   function save(data: CreateTransactionInput) {
     return submit(async () => {
+      const occurredAt = data.occurredAt || fromDateTimeLocalValue(toDateTimeLocalValue());
+      const isReimbursePayout = data.type === 'income'
+        && data.category === 'reimburse'
+        && data.subcategory !== 'AA 收款'
+        && data.subcategory !== '闲置二手';
+      if (isReimbursePayout) {
+        if (!isOnline) {
+          throw new Error('报销到账需联网写入独立报销池，请恢复网络后再登记');
+        }
+        const payoutRemark = data.remark?.trim()
+          || (data.merchant && data.merchant !== '报销收款' && data.merchant !== '公司报销' ? data.merchant : '')
+          || '报销到账';
+        await createReimbursePayout({
+          amountCents: data.amountCents,
+          currency: data.currency,
+          receivedAt: occurredAt,
+          payment: data.payment,
+          remark: payoutRemark,
+        });
+        onChanged();
+        reset(v => v + 1);
+        onClose();
+        onToast?.('已自动记入独立报销池（不计入月收入）');
+        return;
+      }
+
       const input = {
         ...data,
         id: uuid(),
-        occurredAt: data.occurredAt || fromDateTimeLocalValue(toDateTimeLocalValue()),
+        occurredAt,
         source: 'manual' as const,
       };
       let offline = !isOnline;

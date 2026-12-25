@@ -15,6 +15,8 @@ import {
 import { detectSubscriptions } from '../src/services/subscriptions';
 import { finalizeItems } from '../src/ai/router';
 import { formatReimbursePoolText } from '../src/ai/prompts';
+import { mentionsReimbursable } from '../src/services/ledger';
+import { isReimbursePayoutItem } from '../src/routes/ingest';
 import app from '../src/index';
 import type { Env } from '../src/env';
 import type { StatsResponse } from '../shared/types';
@@ -268,6 +270,26 @@ it('报销池总账文案正确区分尚待报销、已结平与多报盈余', a
     customCategories: [],
   });
   expect(reply).toContain('多报盈余 +¥200.00');
+});
+
+it('自动识别备注可报销并正确分流报销到账到独立报销池', () => {
+  expect(mentionsReimbursable('高速费，可报销')).toBe(true);
+  expect(mentionsReimbursable('报销')).toBe(true);
+  expect(mentionsReimbursable('不可报销')).toBe(false);
+  expect(mentionsReimbursable('自费聚餐不报销')).toBe(false);
+
+  expect(isReimbursePayoutItem({
+    type: 'income', category: 'reimburse', subcategory: '', merchant: '报销', remark: '',
+  })).toBe(true);
+  expect(isReimbursePayoutItem({
+    type: 'income', category: 'reimburse', subcategory: '公司报销', merchant: '报销到账', remark: '',
+  })).toBe(true);
+  expect(isReimbursePayoutItem({
+    type: 'income', category: 'reimburse', subcategory: 'AA 收款', merchant: '朋友转账', remark: 'AA',
+  })).toBe(false);
+  expect(isReimbursePayoutItem({
+    type: 'expense', category: 'transport', subcategory: '打车', merchant: '可报销', remark: '可报销',
+  })).toBe(false);
 });
 
 it('识别年付并排除过期记录与退款', () => {

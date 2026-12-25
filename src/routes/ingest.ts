@@ -5,6 +5,7 @@ import { categoryName } from '../ai/prompts';
 import { routeParse } from '../ai/router';
 import { computeDedupKey, normalizeOccurredAt, sanitizeText } from '../ai/sanitize';
 import { bumpRuleHits, listRules } from '../db/rules';
+import { findDuplicateReimbursePayout, insertReimbursePayout } from '../db/reimbursements';
 import { getSettings } from '../db/settings';
 import { getTransactionByDedupKey, insertTransaction, type NewTransaction } from '../db/transactions';
 import type { AppEnv } from '../env';
@@ -16,6 +17,21 @@ import { nowIso } from '../utils/time';
 export const ingestRoutes = new Hono<AppEnv>();
 
 const MAX_TEXT = 6000;
+const REIMBURSE_PAYOUT_RE = /报销到账|报销收款|收到报销|报销款|报销入账|报销已打|公司报销|报销/;
+const NON_REIMB_SUBCATS = new Set(['AA 收款', '闲置二手']);
+
+export function isReimbursePayoutItem(item: {
+  type: string;
+  category: string;
+  subcategory: string;
+  merchant: string;
+  remark: string;
+}): boolean {
+  if (item.type !== 'income') return false;
+  if (NON_REIMB_SUBCATS.has(item.subcategory)) return false;
+  if (item.category === 'reimburse') return true;
+  return REIMBURSE_PAYOUT_RE.test(`${item.merchant} ${item.remark}`);
+}
 
 ingestRoutes.post('/', requireAuth, async (c) => {
   const body = await readJsonObject(c);
@@ -42,6 +58,67 @@ ingestRoutes.post('/', requireAuth, async (c) => {
   const results: IngestItemResult[] = [];
   const ruleHits: number[] = [];
   for (const it of outcome.items) {
+    // 报销到账自动归入独立报销池（reimburse_payouts），不混入月/年收入
+    if (isReimbursePayoutItem(it)) {
+      const payoutRemark = it.remark || it.merchant || '报销到账';
+      const previewTx: TransactionDTO = {
+        id: crypto.randomUUID(),
+        amountCents: it.amountCents,
+        currency: settings.currency,
+        type: 'income',
+        category: 'reimburse',
+        subcategory: '独立报销池',
+        merchant: payoutRemark,
+        payment: it.payment,
+        occurredAt: it.occurredAt,
+        remark: payoutRemark,
+        source,
+        confidence: Math.round(it.confidence * 100) / 100,
+        needsReview: false,
+        isAA: false,
+        aaSettled: false,
+        isReimbursable: false,
+        reimburseSettled: false,
+        dedupKey: null,
+        rawSummary: text.slice(0, 300),
+        createdAt: '',
+        updatedAt: '',
+      };
+      if (dryRun) {
+        const dup = await findDuplicateReimbursePayout(c.env.DB, it.amountCents, it.occurredAt);
+        results.push(
+          dup
+            ? { status: 'duplicate', transaction: { ...previewTx, id: dup.id }, provider: outcome.provider, message: '已存在相同报销到账记录' }
+            : { status: 'created', transaction: previewTx, provider: outcome.provider, message: '预览：将自动记入独立报销池（不计入月收入）' },
+        );
+        continue;
+      }
+      try {
+        const dup = await findDuplicateReimbursePayout(c.env.DB, it.amountCents, it.occurredAt);
+        if (dup) {
+          results.push({ status: 'duplicate', transaction: { ...previewTx, id: dup.id }, provider: outcome.provider, message: '重复报销到账，已忽略' });
+        } else {
+          const saved = await insertReimbursePayout(c.env.DB, {
+            id: previewTx.id,
+            amountCents: it.amountCents,
+            currency: settings.currency,
+            receivedAt: it.occurredAt,
+            payment: it.payment || '银行卡',
+            remark: payoutRemark,
+          });
+          results.push({
+            status: 'created',
+            transaction: { ...previewTx, id: saved.id, createdAt: saved.createdAt, updatedAt: saved.updatedAt },
+            provider: outcome.provider,
+            message: '已自动记入独立报销池（不计入月收入）',
+          });
+        }
+      } catch {
+        results.push({ status: 'error', provider: outcome.provider, message: '报销到账入库失败' });
+      }
+      continue;
+    }
+
     const dedupKey = await computeDedupKey(it.amountCents, it.merchant, it.occurredAt);
     const tx: NewTransaction = {
       id: crypto.randomUUID(),
@@ -112,6 +189,9 @@ ingestRoutes.post('/', requireAuth, async (c) => {
 const TYPE_LABEL: Record<string, string> = { expense: '', income: '收入', transfer: '转账', refund: '退款' };
 
 function describe(t: TransactionDTO, custom: Parameters<typeof categoryName>[1]): string {
+  if (t.type === 'income' && t.category === 'reimburse' && t.subcategory === '独立报销池') {
+    return `报销池到账 ${t.merchant} ¥${formatYuan(t.amountCents)}（不计入月收入）`;
+  }
   const label = TYPE_LABEL[t.type] ? `${TYPE_LABEL[t.type]} ` : '';
   const tags = [t.isAA ? 'AA' : '', t.isReimbursable ? '可报销' : ''].filter(Boolean).join('·');
   return `${label}${t.merchant} ¥${formatYuan(t.amountCents)}（${categoryName(t.category, custom)}${tags ? `·${tags}` : ''}）`;

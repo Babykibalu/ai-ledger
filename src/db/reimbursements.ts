@@ -70,6 +70,20 @@ export async function getReimbursePayout(db: D1Database, id: string): Promise<Re
   return r ? payoutRowToDTO(r) : null;
 }
 
+/** 快捷指令/AI 解析入库幂等检查：同金额 + 同分钟视为重复到账 */
+export async function findDuplicateReimbursePayout(
+  db: D1Database,
+  amountCents: number,
+  receivedAt: string,
+): Promise<ReimbursePayoutDTO | null> {
+  const minutePrefix = receivedAt.slice(0, 16);
+  const r = await db
+    .prepare('SELECT * FROM reimburse_payouts WHERE amount_cents = ? AND substr(received_at, 1, 16) = ? LIMIT 1')
+    .bind(amountCents, minutePrefix)
+    .first<ReimbursePayoutRow>();
+  return r ? payoutRowToDTO(r) : null;
+}
+
 export async function insertReimbursePayout(db: D1Database, p: NewReimbursePayout): Promise<ReimbursePayoutDTO> {
   const now = nowIso();
   const row = await db

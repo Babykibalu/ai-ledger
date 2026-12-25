@@ -8,7 +8,8 @@
 - **报销池（独立总账余额模式）**（[migrations/0003_reimburse_payouts.sql](migrations/0003_reimburse_payouts.sql)、[src/db/reimbursements.ts](src/db/reimbursements.ts)、[src/routes/reimbursements.ts](src/routes/reimbursements.ts)、[src/services/stats.ts](src/services/stats.ts)、[web/src/components/ReimbursePayoutSheet.tsx](web/src/components/ReimbursePayoutSheet.tsx)、[web/src/pages/LedgerPage.tsx](web/src/pages/LedgerPage.tsx)、[web/src/pages/StatsPage.tsx](web/src/pages/StatsPage.tsx)）：
   - 新增 `reimburse_payouts` 独立报销到账表与 `/api/reimbursements` 全套 CRUD 接口，报销回款独立核算、不计入月/年收入也不冲减月/年消费；
   - 彻底解决「公司统一打款只覆盖部分消费、无法对应具体账单，且报销金额可能高于已记消费」的痛点：平时消费仅需勾选「可报销（计入报销池）」，公司统一打款时直接登记实收金额（不限上限），系统自动连续核算「尚待报销 / 已结平 / 多报盈余」三种状态；
-  - 明细页「报销」视图升级为报销池总账卡片 +「垫付消费 / 到账记录」双栏切换（支持编辑与删除到账记录）；月报/年报与 AI 财务管家同步展示报销池状态；Service Worker 升级至 `v6`。
+  - 明细页「报销」视图升级为报销池总账卡片 +「垫付消费 / 到账记录」双栏切换（支持编辑与删除到账记录）；月报/年报与 AI 财务管家同步展示报销池状态；
+  - 新增幂等数据迁移 [migrations/0004_reimburse_backfill.sql](migrations/0004_reimburse_backfill.sql) 与自动防呆：自动回溯归集历史备注/商户含「报销」的支出与旧版「报销收款」记录；后续手动填写备注含「可报销」自动点亮开关，手动或快捷指令录入「报销到账」自动分流至独立报销池（不混入月/年收入）；Service Worker 升级至 `v7`。
 
 ---
 

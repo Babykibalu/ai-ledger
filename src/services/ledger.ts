@@ -19,6 +19,12 @@ export const TX_TYPES: readonly TransactionType[] = ['expense', 'income', 'trans
 export const TX_SOURCES: readonly TransactionSource[] = ['shortcut_ocr', 'shortcut_applepay', 'shortcut_voice', 'manual', 'offline_sync'];
 
 const UUIDISH_RE = /^[A-Za-z0-9_-]{8,64}$/;
+const REIMB_HINT_RE = /可报销|待报销|要报销|走报销|公司垫付|公费|报销/;
+const NOT_REIMB_RE = /不可报销|不能报销|不报销|无法报销|自费/;
+
+export function mentionsReimbursable(text: string): boolean {
+  return REIMB_HINT_RE.test(text) && !NOT_REIMB_RE.test(text);
+}
 
 function str(v: unknown, max: number): string | undefined {
   if (v === undefined || v === null) return undefined;
@@ -73,23 +79,28 @@ export async function normalizeCreateInput(
   if (i.dedupKey === null) dedupKey = null;
   else if (typeof i.dedupKey === 'string' && i.dedupKey.trim()) dedupKey = i.dedupKey.trim().slice(0, 80);
   else dedupKey = await computeDedupKey(amountCents, merchant, occurredAt);
+  const resolvedType = txType(i.type) ?? 'expense';
+  const resolvedRemark = str(i.remark, 200) ?? '';
+  const explicitReimb = bool(i.isReimbursable, 'isReimbursable');
+  const autoReimb = resolvedType === 'expense' && explicitReimb === undefined
+    && mentionsReimbursable(`${merchant} ${resolvedRemark}`);
   return {
     id: id || crypto.randomUUID(),
     amountCents,
     currency: (str(i.currency, 3) || 'CNY').toUpperCase(),
-    type: txType(i.type) ?? 'expense',
+    type: resolvedType,
     category: category(i.category, custom),
     subcategory: str(i.subcategory, 30) ?? '',
     merchant,
     payment: str(i.payment, 30) || '其他',
     occurredAt,
-    remark: str(i.remark, 200) ?? '',
+    remark: resolvedRemark,
     source: txSource(i.source) ?? defaultSource,
     confidence: clamp01(i.confidence, 1),
     needsReview: bool(i.needsReview, 'needsReview') ?? false,
     isAA: bool(i.isAA, 'isAA') ?? false,
     aaSettled: bool(i.aaSettled, 'aaSettled') ?? false,
-    isReimbursable: bool(i.isReimbursable, 'isReimbursable') ?? false,
+    isReimbursable: resolvedType === 'expense' ? (explicitReimb ?? autoReimb) : false,
     reimburseSettled: bool(i.reimburseSettled, 'reimburseSettled') ?? false,
     dedupKey,
     rawSummary: str(i.rawSummary, 500) ?? '',
