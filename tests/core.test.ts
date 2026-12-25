@@ -17,6 +17,7 @@ import { finalizeItems } from '../src/ai/router';
 import { formatReimbursePoolText } from '../src/ai/prompts';
 import { mentionsReimbursable } from '../src/services/ledger';
 import { isReimbursePayoutItem } from '../src/routes/ingest';
+import { aggregateDebtPeople } from '../src/db/debts';
 import app from '../src/index';
 import type { Env } from '../src/env';
 import type { StatsResponse } from '../shared/types';
@@ -240,7 +241,15 @@ it('报销池总账文案正确区分尚待报销、已结平与多报盈余', a
       payoutCount: 1,
       balanceCents: 130000,
     },
+    reimbursableExpenseCents: 250000,
+    debtSummary: {
+      receivableCents: 0,
+      payableCents: 0,
+      activePeopleCount: 0,
+    },
     categories: [],
+    payments: [],
+    topExpenses: [],
     daily: [],
     topMerchants: [],
     subscriptions: [],
@@ -300,6 +309,47 @@ it('识别年付并排除过期记录与退款', () => {
   expect(detectSubscriptions(charges, now)).toMatchObject([{ periodDays: 365, daysUntilNext: 365 }]);
   expect(detectSubscriptions(charges, new Date('2028-01-01'))).toEqual([]);
   expect(detectSubscriptions([charges[0], { ...charges[1], type: 'refund' }], now)).toEqual([]);
+});
+
+it('按人独立核算借还往来余额并按未结清优先排序', () => {
+  const mk = (
+    id: string,
+    person: string,
+    direction: 'lend' | 'repay' | 'borrow' | 'return',
+    amountCents: number,
+    occurredAt: string,
+  ) => ({
+    id,
+    person,
+    direction,
+    amountCents,
+    currency: 'CNY',
+    occurredAt,
+    payment: '微信支付',
+    remark: '',
+    createdAt: occurredAt,
+    updatedAt: occurredAt,
+  });
+
+  const { summary, people } = aggregateDebtPeople([
+    mk('1', '小明', 'lend', 100000, '2026-12-01T10:00:00+08:00'),
+    mk('2', '小明', 'repay', 40000, '2026-12-05T10:00:00+08:00'),
+    mk('3', '小红', 'borrow', 30000, '2026-12-02T10:00:00+08:00'),
+    mk('4', '小红', 'return', 10000, '2026-12-06T10:00:00+08:00'),
+    mk('5', '小王', 'lend', 50000, '2026-12-10T10:00:00+08:00'),
+    mk('6', '小王', 'repay', 50000, '2026-12-11T10:00:00+08:00'),
+  ]);
+
+  expect(summary).toEqual({
+    receivableCents: 60000,
+    payableCents: 20000,
+    activePeopleCount: 2,
+  });
+  expect(people.map(p => [p.person, p.netCents])).toEqual([
+    ['小明', 60000],
+    ['小红', -20000],
+    ['小王', 0],
+  ]);
 });
 
 it('未知 API 返回 404，静态回落保留 robots 头', async () => {

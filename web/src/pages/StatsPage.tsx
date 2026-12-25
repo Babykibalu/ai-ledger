@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight, Download } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ChevronRight, CreditCard, Download, TrendingUp } from 'lucide-react';
 import type {
   CategoryBreakdownItem,
   CustomCategory,
+  DebtPoolSummary,
+  LargeExpenseItem,
+  PaymentBreakdownItem,
   ReimbursePoolSummary,
   StatsResponse,
   SubscriptionAlert,
@@ -20,6 +23,9 @@ export interface StatsPageProps {
   month: string;
   onMonthChange: (month: string) => void;
   customCategories: readonly CustomCategory[];
+  excludeReimbursable: boolean;
+  onExcludeReimbursableChange: (value: boolean) => void;
+  onInspectPayment?: (payment: string) => void;
   refreshKey: number;
   onToast: (message: string) => void;
 }
@@ -191,6 +197,155 @@ function ReimbursePoolCard({ pool }: { pool?: ReimbursePoolSummary }) {
   </section>;
 }
 
+function DebtPoolCard({ debt }: { debt?: DebtPoolSummary }) {
+  if (!debt || (debt.receivableCents === 0 && debt.payableCents === 0)) return null;
+  return <section className="card flex items-center justify-between gap-3 border-accent/30 bg-[var(--accent-soft)]/50 !py-3"
+    aria-label="借还往来总账">
+    <div className="min-w-0 space-y-0.5">
+      <div className="text-xs font-semibold text-ink">
+        借还 / AA 独立往来（{debt.activePeopleCount} 位未结清）
+      </div>
+      <div className="text-[11px] text-muted">
+        待收回 {money(debt.receivableCents)} · 待归还 {money(debt.payableCents)}（不计入月/年收支）
+      </div>
+    </div>
+    <div className="shrink-0 text-right">
+      {debt.receivableCents > 0 && <b className="num-inline block text-xs font-bold text-amber-700 dark:text-amber-300">
+        待收 {money(debt.receivableCents)}
+      </b>}
+      {debt.payableCents > 0 && <b className="num-inline block text-xs font-bold text-[var(--danger)]">
+        待还 {money(debt.payableCents)}
+      </b>}
+    </div>
+  </section>;
+}
+
+const PAYMENT_PALETTE = ['#2563EB', '#0EA5E9', '#10B981', '#F59E0B', '#8B5CF6', '#EC4899', '#64748B'];
+
+function PaymentBreakdownCard({
+  title,
+  items,
+  onInspectPayment,
+}: {
+  title: string;
+  items: readonly PaymentBreakdownItem[];
+  onInspectPayment?: (payment: string) => void;
+}) {
+  const expenses = items.filter(p => p.expenseCents > 0);
+  const total = expenses.reduce((sum, p) => sum + p.expenseCents, 0);
+  if (!expenses.length) return null;
+  return <section className="card space-y-3">
+    <div className="flex items-center justify-between gap-2">
+      <h2 className="flex items-center gap-1.5 text-base font-semibold">
+        <CreditCard size={16} className="text-accent" aria-hidden="true" />
+        <span>{title}</span>
+      </h2>
+      {onInspectPayment && <span className="text-[11px] text-muted">点账户看明细</span>}
+    </div>
+    <div className="space-y-2">
+      {expenses.map((item, idx) => {
+        const share = total > 0 ? (item.expenseCents / total) * 100 : 0;
+        const color = PAYMENT_PALETTE[idx % PAYMENT_PALETTE.length]!;
+        const inner = <>
+          <div className="flex items-center gap-2">
+            <span className="size-2.5 shrink-0 rounded-full" style={{ background: color }} aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate font-medium">{item.payment}</span>
+            <span className="shrink-0 text-xs text-muted">{item.count} 笔</span>
+            <span className="num-inline w-11 shrink-0 text-right text-xs text-muted">{share.toFixed(1)}%</span>
+            <b className="num-inline min-w-[70px] shrink-0 text-right font-semibold">{money(item.expenseCents)}</b>
+            {onInspectPayment && <ChevronRight size={14} className="shrink-0 text-muted" aria-hidden="true" />}
+          </div>
+          <div className="h-1.5 overflow-hidden rounded-full bg-[var(--card-soft)]">
+            <div className="h-full rounded-full transition-[width] duration-300"
+              style={{ width: Math.max(2, share) + '%', background: color }} />
+          </div>
+        </>;
+        return onInspectPayment ? <button key={item.payment} type="button"
+          onClick={() => onInspectPayment(item.payment)}
+          className="block w-full space-y-1.5 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--card-soft)]">
+          {inner}
+        </button> : <div key={item.payment} className="space-y-1.5 px-1 py-1">{inner}</div>;
+      })}
+    </div>
+  </section>;
+}
+
+function ForecastAndAnomalyCard({
+  stats,
+  customCategories,
+}: {
+  stats: StatsResponse;
+  customCategories: readonly CustomCategory[];
+}) {
+  const [y, m] = stats.month.split('-').map(Number) as [number, number];
+  const totalDays = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const showForecast = stats.elapsedDays > 0 && stats.elapsedDays < totalDays && stats.expenseCents > 0;
+  const projectedCents = showForecast ? Math.round((stats.expenseCents / stats.elapsedDays) * totalDays) : 0;
+  const threshold = Math.max(20000, Math.round(stats.avgPerTxCents * 2.5));
+  const anomalies: LargeExpenseItem[] = (stats.topExpenses ?? []).filter(item => item.amountCents >= threshold);
+
+  if (!showForecast && !anomalies.length) return null;
+
+  return <section className="card space-y-3" aria-label="月末消费预测与大额提醒">
+    {showForecast && <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h2 className="flex items-center gap-1.5 text-sm font-semibold">
+          <TrendingUp size={15} className="text-accent" aria-hidden="true" />
+          <span>月末消费预测</span>
+        </h2>
+        {stats.budgetCents > 0 && <span className={'num-inline rounded-full px-2 py-0.5 text-[11px] font-semibold ' +
+          (projectedCents > stats.budgetCents
+            ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
+            : 'bg-[var(--positive-soft)] text-[var(--positive)]')}>
+          {projectedCents > stats.budgetCents
+            ? `预计超支 ${money(projectedCents - stats.budgetCents)}`
+            : `预计结余 ${money(stats.budgetCents - projectedCents)}`}
+        </span>}
+      </div>
+      <div className="inset-surface flex items-center justify-between gap-3 px-3.5 py-2.5 text-xs">
+        <span className="text-muted">
+          已过 {stats.elapsedDays}/{totalDays} 天 · 日均 {money(stats.avgDailyExpenseCents)}
+        </span>
+        <span className="shrink-0 font-medium text-ink">
+          预计月底 <b className="num-inline text-sm font-bold">{money(projectedCents)}</b>
+        </span>
+      </div>
+    </div>}
+
+    {anomalies.length > 0 && <div className={'space-y-2 ' + (showForecast ? 'border-t border-line pt-3' : '')}>
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="flex items-center gap-1.5 text-sm font-semibold">
+          <AlertTriangle size={14} className="text-amber-500" aria-hidden="true" />
+          <span>大额支出提醒</span>
+        </h3>
+        <span className="text-[11px] text-muted">高于单均 2.5 倍</span>
+      </div>
+      <div className="ledger-divider">
+        {anomalies.map(item => {
+          const cat = resolveCategory(item.category, customCategories);
+          const ratio = stats.avgPerTxCents > 0 ? (item.amountCents / stats.avgPerTxCents).toFixed(1) : null;
+          return <div key={item.id} className="flex items-center gap-2.5 py-2 first:pt-0 last:pb-0">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-xl text-sm"
+              style={{ backgroundColor: `${cat.color}18` }} aria-hidden="true">{cat.icon}</span>
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <strong className="truncate text-xs font-semibold text-ink">{item.merchant || cat.name}</strong>
+                {ratio && <span className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                  单均 {ratio}x
+                </span>}
+              </div>
+              <div className="text-[11px] text-muted">
+                {dateKey(item.occurredAt)} · {cat.name}{item.payment ? ` · ${item.payment}` : ''}
+              </div>
+            </div>
+            <b className="num-inline shrink-0 text-sm font-semibold text-ink">{money(item.amountCents)}</b>
+          </div>;
+        })}
+      </div>
+    </div>}
+  </section>;
+}
+
 function TopMerchantsCard({ title, items }: { title: string; items: readonly TopMerchantItem[] }) {
   const merchants = [...items].sort((a, b) => b.amountCents - a.amountCents || b.count - a.count);
   return <section className="card space-y-3">
@@ -210,7 +365,16 @@ function TopMerchantsCard({ title, items }: { title: string; items: readonly Top
   </section>;
 }
 
-export function StatsPage({ month, onMonthChange, customCategories, refreshKey, onToast }: StatsPageProps) {
+export function StatsPage({
+  month,
+  onMonthChange,
+  customCategories,
+  excludeReimbursable,
+  onExcludeReimbursableChange,
+  onInspectPayment,
+  refreshKey,
+  onToast,
+}: StatsPageProps) {
   const [mode, setMode] = useState<ReportMode>('month');
   const [monthChartView, setMonthChartView] = useState<MonthChartView>('dailyLine');
   const [yearChartView, setYearChartView] = useState<YearChartView>('line');
@@ -236,7 +400,7 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
     if (mode === 'month') {
       setStats(undefined);
       setAlerts([]);
-      getStats(month).then(data => { if (active) setStats(data); }).catch(() => {
+      getStats(month, excludeReimbursable).then(data => { if (active) setStats(data); }).catch(() => {
         if (active) {
           setFailed(true);
           toast.current('月度统计加载失败，请重试');
@@ -246,7 +410,7 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
         .catch(() => { if (active) toast.current('订阅提醒暂未同步，已显示月度统计'); });
     } else {
       setYearly(undefined);
-      getYearlyStats(year).then(data => { if (active) setYearly(data); }).catch(() => {
+      getYearlyStats(year, excludeReimbursable).then(data => { if (active) setYearly(data); }).catch(() => {
         if (active) {
           setFailed(true);
           toast.current('年度统计加载失败，请重试');
@@ -254,7 +418,7 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
       });
     }
     return () => { active = false; };
-  }, [mode, month, year, refreshKey, retry]);
+  }, [mode, month, year, excludeReimbursable, refreshKey, retry]);
 
   async function download() {
     setExporting(true);
@@ -304,11 +468,21 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
         </button>
       </div>}
 
-      <button type="button" className="btn-secondary inline-flex items-center gap-1.5 !rounded-full !px-3.5 !py-1.5 text-xs font-medium"
-        disabled={exporting} onClick={download}>
-        <Download size={13} aria-hidden="true" />
-        <span>{exporting ? '导出中…' : mode === 'year' ? '导出年报 CSV' : '导出 CSV'}</span>
-      </button>
+      <div className="flex items-center gap-1.5">
+        <button type="button" aria-pressed={excludeReimbursable}
+          onClick={() => onExcludeReimbursableChange(!excludeReimbursable)}
+          className={'rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ' +
+            (excludeReimbursable
+              ? 'border-accent bg-accent text-white'
+              : 'border-line bg-card text-muted hover:border-accent hover:text-ink')}>
+          {excludeReimbursable ? '个人自付' : '含可报销'}
+        </button>
+        <button type="button" className="btn-secondary inline-flex items-center gap-1.5 !rounded-full !px-3 !py-1.5 text-xs font-medium"
+          disabled={exporting} onClick={download}>
+          <Download size={13} aria-hidden="true" />
+          <span>{exporting ? '导出中…' : 'CSV'}</span>
+        </button>
+      </div>
     </div>
   </header>;
 
@@ -338,7 +512,9 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-xs font-medium" style={{ color: 'var(--statement-sub)' }}>{year} 年总支出</span>
+              <span className="text-xs font-medium" style={{ color: 'var(--statement-sub)' }}>
+                {year} 年{excludeReimbursable ? '个人自付' : '总支出'}
+              </span>
               <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
                 style={{ background: 'var(--statement-pill-bg)', color: 'var(--statement-pill-text)' }}>
                 同比 {yoy.text}
@@ -348,6 +524,9 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
             <p className="text-xs" style={{ color: 'var(--statement-sub)' }}>
               共 {yearly.expenseCount} 笔消费
               {yearly.budgetCents > 0 ? `，年度预算 ${money(yearly.budgetCents)}` : ''}
+              {excludeReimbursable && yearly.reimbursableExpenseCents > 0
+                ? ` · 已剔除可报销 ${money(yearly.reimbursableExpenseCents)}`
+                : ''}
             </p>
           </div>
           {yearly.budgetCents > 0 && <BudgetRing ratio={yearly.budgetUsedRatio} over={yearly.budgetUsedRatio > 1} size={76} />}
@@ -382,6 +561,7 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
       </section>
 
       <ReimbursePoolCard pool={yearly.reimbursePool} />
+      <DebtPoolCard debt={yearly.debtSummary} />
 
       {yearly.aaPendingCents > 0 && <div className="card flex items-center justify-between !py-3">
         <span className="text-xs text-muted">AA 待结金额</span>
@@ -451,6 +631,7 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
 
       <CategoryDonut title="年度支出构成" categories={yearly.categories}
         customCategories={customCategories} selected={selected} onSelect={toggleCategory} />
+      <PaymentBreakdownCard title="年度账户与银行卡支出" items={yearly.payments ?? []} />
       <TopMerchantsCard title="年度高频商户" items={yearly.topMerchants} />
     </div>;
   }
@@ -490,7 +671,9 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
       <div className="flex items-center justify-between gap-4">
         <div className="min-w-0 space-y-1.5">
           <div className="flex items-center gap-2">
-            <span className="text-xs font-medium" style={{ color: 'var(--statement-sub)' }}>本月支出</span>
+            <span className="text-xs font-medium" style={{ color: 'var(--statement-sub)' }}>
+              {excludeReimbursable ? '本月个人自付' : '本月支出'}
+            </span>
             <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
               style={{ background: 'var(--statement-pill-bg)', color: 'var(--statement-pill-text)' }}>
               {stats.expenseCount} 笔
@@ -501,6 +684,9 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
             {stats.budgetCents > 0
               ? `月预算 ${money(stats.budgetCents)}，已用 ${(stats.budgetUsedRatio * 100).toFixed(1)}%`
               : '未设置月预算'}
+            {excludeReimbursable && stats.reimbursableExpenseCents > 0
+              ? ` · 已剔除可报销 ${money(stats.reimbursableExpenseCents)}`
+              : ''}
           </p>
         </div>
         {stats.budgetCents > 0 && <BudgetRing ratio={stats.budgetUsedRatio} over={stats.budgetUsedRatio > 1} size={76} />}
@@ -530,7 +716,9 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
       </div>
     </section>
 
+    <ForecastAndAnomalyCard stats={stats} customCategories={customCategories} />
     <ReimbursePoolCard pool={stats.reimbursePool} />
+    <DebtPoolCard debt={stats.debtSummary} />
 
     {stats.aaPendingCents > 0 && <div className="card flex items-center justify-between !py-3">
       <span className="text-xs text-muted">AA 待结金额</span>
@@ -623,6 +811,8 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
 
     <CategoryDonut title="支出构成" categories={stats.categories}
       customCategories={customCategories} selected={selected} onSelect={toggleCategory} />
+    <PaymentBreakdownCard title="本月账户与银行卡支出" items={stats.payments ?? []}
+      onInspectPayment={onInspectPayment} />
     <TopMerchantsCard title="高频商户" items={stats.topMerchants} />
     <section className="card space-y-3">
       <h2 className="text-base font-semibold">订阅续费雷达</h2>

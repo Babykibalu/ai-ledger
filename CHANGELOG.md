@@ -9,7 +9,13 @@
   - 新增 `reimburse_payouts` 独立报销到账表与 `/api/reimbursements` 全套 CRUD 接口，报销回款独立核算、不计入月/年收入也不冲减月/年消费；
   - 彻底解决「公司统一打款只覆盖部分消费、无法对应具体账单，且报销金额可能高于已记消费」的痛点：平时消费仅需勾选「可报销（计入报销池）」，公司统一打款时直接登记实收金额（不限上限），系统自动连续核算「尚待报销 / 已结平 / 多报盈余」三种状态；
   - 明细页「报销」视图升级为报销池总账卡片 +「垫付消费 / 到账记录」双栏切换（支持编辑与删除到账记录）；月报/年报与 AI 财务管家同步展示报销池状态；
-  - 新增幂等数据迁移 [migrations/0004_reimburse_backfill.sql](migrations/0004_reimburse_backfill.sql) 与自动防呆：自动回溯归集历史备注/商户含「报销」的支出与旧版「报销收款」记录；后续手动填写备注含「可报销」自动点亮开关，手动或快捷指令录入「报销到账」自动分流至独立报销池（不混入月/年收入）；Service Worker 升级至 `v7`。
+  - 新增幂等数据迁移 [migrations/0004_reimburse_backfill.sql](migrations/0004_reimburse_backfill.sql) 与自动防呆：自动回溯归集历史备注/商户含「报销」的支出与旧版「报销收款」记录；后续手动填写备注含「可报销」自动点亮开关，手动或快捷指令录入「报销到账」自动分流至独立报销池（不混入月/年收入）。
+- **个人自付统计视角、银行卡账单、借还往来账本、快捷高频模板与月末预测**（[migrations/0005_debt_records.sql](migrations/0005_debt_records.sql)、[src/db/debts.ts](src/db/debts.ts)、[src/routes/debts.ts](src/routes/debts.ts)、[src/db/transactions.ts](src/db/transactions.ts)、[src/services/stats.ts](src/services/stats.ts)、[web/src/utils/quickTemplates.ts](web/src/utils/quickTemplates.ts)、[web/src/components/DebtRecordSheet.tsx](web/src/components/DebtRecordSheet.tsx)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)、[web/src/pages/LedgerPage.tsx](web/src/pages/LedgerPage.tsx)、[web/src/pages/StatsPage.tsx](web/src/pages/StatsPage.tsx)）：
+  - **剔除可报销 / 仅看个人自付**：明细页与统计页（月报 & 年报）新增联动开关，开启后预算进度、日均/单均、环同比、分类、银行卡分布、商户与月末预测均剔除可报销垫付支出；
+  - **记住常用支付方式 + 快捷高频模板**：自动记住上次及各分类常用银行卡/支付方式，并根据近期真实消费自动生成「常用一键填」快捷胶囊，点一下再输金额即可入账；
+  - **按银行卡 / 支付方式统计与穿透**：月报与年报新增支付方式分布卡片，月报点击任意支付方式可直接跳转明细页筛选对应流水；
+  - **借还 / AA 往来独立追踪**：新增 `debt_records` 表与 `/api/debts` 接口，支持「借出 / 收到还款 / 借入 / 归还借款」按人核算净余额与分次还清，明细页新增「借还」视图（含一键「记还款 / 记归还」与待结算 AA 汇总），不扭曲日常消费收入报表；
+  - **月末消费预测 + 大额异常提示**：月报新增按当前日均节奏估算的月末总支出与预算结余/超支预警，并自动列出本月单笔大额异常消费；Service Worker 升级至 `v8`。
 
 ---
 

@@ -16,6 +16,7 @@ import {
   yearExpenseCents,
 } from '../db/transactions';
 import { getReimbursePoolSummary } from '../db/reimbursements';
+import { getDebtPoolSummary } from '../db/debts';
 import { getSettings } from '../db/settings';
 import {
   DAY_MS,
@@ -37,18 +38,20 @@ export async function computeStats(
   month: string,
   settings?: AppSettings,
   now: Date = new Date(),
+  excludeReimbursable = false,
 ): Promise<StatsResponse> {
   const s = settings ?? (await getSettings(db));
   const weekWindows = recentWeekRanges(8, now);
   const weekSpanStart = weekWindows[0]!.start;
   const weekSpanEnd = weekWindows[weekWindows.length - 1]!.end;
-  const [agg, prev, review, subs, weekDays, reimbursePool] = await Promise.all([
-    monthAggregates(db, month),
-    monthExpenseCents(db, shiftMonth(month, -1)),
+  const [agg, prev, review, subs, weekDays, reimbursePool, debtSummary] = await Promise.all([
+    monthAggregates(db, month, excludeReimbursable),
+    monthExpenseCents(db, shiftMonth(month, -1), excludeReimbursable),
     needsReviewCount(db),
     computeSubscriptions(db, now),
-    dailyInRange(db, weekSpanStart, weekSpanEnd),
+    dailyInRange(db, weekSpanStart, weekSpanEnd, excludeReimbursable),
     getReimbursePoolSummary(db),
+    getDebtPoolSummary(db),
   ]);
   const weekly: WeeklyTotalItem[] = weekWindows.map((w) => {
     let expenseCents = 0;
@@ -89,9 +92,14 @@ export async function computeStats(
     reimbursePendingCents: Math.max(0, reimbursePool.balanceCents),
     reimbursePendingCount: reimbursePool.expenseCount,
     reimbursePool,
+    reimbursableExpenseCents: agg.reimbursableExpenseCents,
+    excludeReimbursable,
+    debtSummary,
     categories: agg.categories,
+    payments: agg.payments,
     daily: agg.daily,
     topMerchants: agg.topMerchants,
+    topExpenses: agg.topExpenses,
     subscriptions: subs,
   };
 }
@@ -101,13 +109,15 @@ export async function computeYearlyStats(
   year: string,
   settings?: AppSettings,
   now: Date = new Date(),
+  excludeReimbursable = false,
 ): Promise<YearlyStatsResponse> {
   const s = settings ?? (await getSettings(db));
   const prevYear = String(Number(year) - 1).padStart(4, '0');
-  const [agg, prev, reimbursePool] = await Promise.all([
-    yearAggregates(db, year),
-    yearExpenseCents(db, prevYear),
+  const [agg, prev, reimbursePool, debtSummary] = await Promise.all([
+    yearAggregates(db, year, excludeReimbursable),
+    yearExpenseCents(db, prevYear, excludeReimbursable),
     getReimbursePoolSummary(db),
+    getDebtPoolSummary(db),
   ]);
   const byMonth = new Map(agg.monthly.map((m) => [m.month, m]));
   const monthly: MonthlyTotalItem[] = Array.from({ length: 12 }, (_, idx) => {
@@ -135,7 +145,11 @@ export async function computeYearlyStats(
     reimbursePendingCents: Math.max(0, reimbursePool.balanceCents),
     reimbursePendingCount: reimbursePool.expenseCount,
     reimbursePool,
+    reimbursableExpenseCents: agg.reimbursableExpenseCents,
+    excludeReimbursable,
+    debtSummary,
     categories: agg.categories,
+    payments: agg.payments,
     monthly,
     topMerchants: agg.topMerchants,
   };

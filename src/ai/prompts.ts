@@ -163,6 +163,12 @@ export function buildChatContextText(stats: StatsResponse, recent: TransactionDT
   lines.push(`支出 ${yuan(stats.expenseCents)}，收入 ${yuan(stats.incomeCents)}，结余 ${yuan(stats.balanceCents)}`);
   lines.push(`预算 ${yuan(stats.budgetCents)}，已用 ${(stats.budgetUsedRatio * 100).toFixed(1)}%；上月支出 ${yuan(stats.prevMonthExpenseCents)}`);
   lines.push(`待审核 ${stats.needsReviewCount} 笔；AA 待收 ${yuan(stats.aaPendingCents)}；${formatReimbursePoolText(stats)}`);
+  if (stats.debtSummary && (stats.debtSummary.receivableCents > 0 || stats.debtSummary.payableCents > 0)) {
+    lines.push(`借还往来：待收回（别人欠我）${yuan(stats.debtSummary.receivableCents)}，待归还（我欠别人）${yuan(stats.debtSummary.payableCents)}（${stats.debtSummary.activePeopleCount}位未结清）`);
+  }
+  if (stats.payments?.length) {
+    lines.push('支付账户支出：' + stats.payments.filter((p) => p.expenseCents > 0).slice(0, 6).map((p) => `${p.payment} ${yuan(p.expenseCents)}(${p.count}笔)`).join('；'));
+  }
   if (stats.categories.length) {
     lines.push('分类支出：' + stats.categories.map((c) => `${categoryName(c.category, custom)} ${yuan(c.amountCents)}(${c.count}笔)`).join('；'));
   }

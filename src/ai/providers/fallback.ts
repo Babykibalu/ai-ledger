@@ -431,7 +431,19 @@ export function localChatReply(ctx: ChatContext): string {
     parts.push(`上月支出 ${y(s.prevMonthExpenseCents)}，本月 ${y(s.expenseCents)}，${diff >= 0 ? '多' : '少'}花了 ${y(Math.abs(diff))}。`);
   }
   if (/审核|确认|待处理/.test(q)) parts.push(`目前有 ${s.needsReviewCount} 笔账单待审核确认。`);
-  if (/aa|AA|垫付|待收/.test(q)) parts.push(`本月 AA 待收 ${y(s.aaPendingCents)}。`);
+  if (/aa|AA|垫付|待收|借还|欠款|欠我|我欠/.test(q)) {
+    const d = s.debtSummary;
+    const debtMsg = d && (d.receivableCents > 0 || d.payableCents > 0)
+      ? `借还往来：待收回 ${y(d.receivableCents)}，待归还 ${y(d.payableCents)}（${d.activePeopleCount} 人未结清）。`
+      : '';
+    parts.push(`${debtMsg}${s.aaPendingCents > 0 ? `本月 AA 待收 ${y(s.aaPendingCents)}。` : (!debtMsg ? '当前没有未结清的借还或 AA 待收记录。' : '')}`);
+  }
+  if (/银行卡|账户|工行|建行|招行|微信|支付宝/.test(q) && s.payments?.length) {
+    const topP = s.payments.filter((p) => p.expenseCents > 0).slice(0, 5);
+    if (topP.length) {
+      parts.push('各账户支出：' + topP.map((p) => `${p.payment} ${y(p.expenseCents)}（${p.count}笔）`).join('、') + '。');
+    }
+  }
   if (/报销/.test(q)) parts.push(`${formatReimbursePoolText(s)}。`);
 
   if (!parts.length) {

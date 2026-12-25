@@ -5,6 +5,14 @@ import type { CreateTransactionInput, CustomCategory, TransactionDTO, Transactio
 import { ApiRequestError, createTransaction, deleteTransaction, updateTransaction } from '../api/client';
 import { addBankCard, BASE_PAYMENTS, isBankPayment, loadBankCards } from '../utils/bankCards';
 import { centsToYuan, formatMoney, fromDateTimeLocalValue, parseAmount, toDateTimeLocalValue, uuid } from '../utils/format';
+import {
+  getPreferredPaymentForCategory,
+  loadLastPayment,
+  loadQuickTemplates,
+  recordQuickTemplate,
+  saveLastPayment,
+  type QuickTemplate,
+} from '../utils/quickTemplates';
 
 export const types: Record<TransactionType, string> = {
   expense: '支出',
@@ -49,7 +57,7 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
   const [txType, setTxType] = useState<TransactionType>(t?.type ?? 'expense');
   const [category, setCategory] = useState(t?.category ?? 'food');
   const [sub, setSub] = useState(t?.subcategory ?? '');
-  const [payment, setPayment] = useState(t?.payment || '微信支付');
+  const [payment, setPayment] = useState(() => t?.payment || loadLastPayment());
   const [bankCards, setBankCards] = useState<string[]>(() => loadBankCards());
   const [newCard, setNewCard] = useState('');
   const [occurredAtLocal, setOccurredAtLocal] = useState(() => toDateTimeLocalValue(t?.occurredAt));
@@ -57,8 +65,10 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
   const [reimbursable, setReimbursable] = useState(t?.isReimbursable ?? false);
   const [remarkText, setRemarkText] = useState(t?.remark ?? '');
   const [error, setError] = useState('');
+  const [templates] = useState<QuickTemplate[]>(() => (t ? [] : loadQuickTemplates()));
   const amountRef = useRef<HTMLInputElement>(null);
   const reimbManualRef = useRef(false);
+  const paymentManualRef = useRef(Boolean(t));
 
   const REIMB_HINT_RE = /可报销|待报销|要报销|走报销|公司垫付|公费|报销/;
   const NOT_REIMB_RE = /不可报销|不能报销|不报销|无法报销|自费/;
@@ -93,8 +103,20 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
     const trimmed = newCard.trim();
     if (!trimmed) return;
     setBankCards(addBankCard(trimmed));
+    paymentManualRef.current = true;
     setPayment(trimmed);
     setNewCard('');
+  }
+
+  function applyTemplate(tpl: QuickTemplate) {
+    setTxType(tpl.type);
+    setCategory(tpl.category);
+    setSub(tpl.subcategory);
+    setPayment(tpl.payment);
+    setReimbursable(tpl.type === 'expense' && tpl.isReimbursable);
+    paymentManualRef.current = true;
+    reimbManualRef.current = true;
+    amountRef.current?.focus();
   }
 
   function shiftPresetDay(daysAgo: number) {
@@ -117,22 +139,55 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
     }
     const remark = value('remark');
     const merchant = value('merchant') || sub || remark || currentCat.name;
+    const finalPayment = payment.trim() || '微信支付';
+    const finalReimb = txType === 'expense' && reimbursable;
     setError('');
+    saveLastPayment(finalPayment, category);
+    if (!t) {
+      recordQuickTemplate({
+        type: txType,
+        category,
+        subcategory: sub,
+        payment: finalPayment,
+        isReimbursable: finalReimb,
+      });
+    }
     await onSave({
       amountCents,
       merchant,
       type: txType,
       category,
       subcategory: sub,
-      payment: payment.trim() || '微信支付',
+      payment: finalPayment,
       occurredAt: fromDateTimeLocalValue(occurredAtLocal),
       remark,
       isAA: aa,
       aaSettled: aa && data.has('settled'),
-      isReimbursable: txType === 'expense' && reimbursable,
+      isReimbursable: finalReimb,
     });
   }}>
     <fieldset disabled={busy} className="grid min-w-0 grid-cols-2 gap-3.5 text-sm">
+      {!t && templates.length > 0 && <div className="col-span-2 space-y-1.5">
+        <span className="block text-xs font-medium text-muted">常用一键填（点选后直接输金额）</span>
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {templates.slice(0, 6).map(tpl => {
+            const cat = resolveCategory(tpl.category, customCategories);
+            const active = txType === tpl.type && category === tpl.category
+              && sub === tpl.subcategory && payment === tpl.payment && reimbursable === tpl.isReimbursable;
+            return <button key={tpl.key} type="button" onClick={() => applyTemplate(tpl)}
+              className={'inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ' +
+                (active
+                  ? 'border-accent bg-[var(--accent-soft)] text-accent'
+                  : 'border-line bg-[var(--card-soft)] text-ink hover:border-accent')}>
+              <span aria-hidden="true">{cat.icon}</span>
+              <span>{tpl.subcategory || cat.name}</span>
+              <span className="text-[10px] text-muted">· {tpl.payment}</span>
+              {tpl.isReimbursable && <span className="rounded bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300">报</span>}
+            </button>;
+          })}
+        </div>
+      </div>}
+
       <div className="col-span-2 space-y-1.5">
         <label htmlFor="entry-amount" className="block text-xs font-medium text-muted">金额（元）</label>
         <input ref={amountRef} id="entry-amount" className={field + ' num-display text-xl font-semibold'}
@@ -190,7 +245,14 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
           {categories.map(c => {
             const active = category === c.id;
             return <button key={c.id} type="button" aria-pressed={active}
-              onClick={() => { setCategory(c.id); setSub(''); }}
+              onClick={() => {
+                setCategory(c.id);
+                setSub('');
+                if (!t && !paymentManualRef.current) {
+                  const preferred = getPreferredPaymentForCategory(c.id);
+                  if (preferred) setPayment(preferred);
+                }
+              }}
               className={'inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ' +
                 (active
                   ? 'border-accent bg-accent text-white'
@@ -231,7 +293,7 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
           {BASE_PAYMENTS.map(p => {
             const active = p === '银行卡' ? bankSelected : payment === p;
             return <button key={p} type="button" aria-pressed={active}
-              onClick={() => setPayment(p)}
+              onClick={() => { paymentManualRef.current = true; setPayment(p); }}
               className={'rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ' +
                 (active
                   ? 'border-accent bg-accent text-white'
@@ -249,7 +311,7 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
             {bankCards.map(card => {
               const active = payment === card;
               return <button key={card} type="button" aria-pressed={active}
-                onClick={() => setPayment(active ? '银行卡' : card)}
+                onClick={() => { paymentManualRef.current = true; setPayment(active ? '银行卡' : card); }}
                 className={'inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ' +
                   (active
                     ? 'border-accent bg-accent text-white'

@@ -136,6 +136,79 @@ export interface TopMerchantItem {
   count: number;
 }
 
+export interface PaymentBreakdownItem {
+  payment: string;
+  expenseCents: number;
+  incomeCents: number;
+  count: number;
+}
+
+export interface LargeExpenseItem {
+  id: string;
+  merchant: string;
+  category: string;
+  subcategory: string;
+  payment: string;
+  amountCents: number;
+  occurredAt: string;
+  isReimbursable: boolean;
+}
+
+/** 借还 / AA 往来方向 */
+export type DebtDirection = 'lend' | 'repay' | 'borrow' | 'return';
+
+export interface DebtRecordDTO {
+  id: string;
+  person: string;
+  direction: DebtDirection;
+  amountCents: number;
+  currency: string;
+  occurredAt: string;
+  payment: string;
+  remark: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateDebtRecordInput {
+  person: string;
+  direction: DebtDirection;
+  amountCents: number;
+  currency?: string;
+  occurredAt?: string;
+  payment?: string;
+  remark?: string;
+}
+
+export type UpdateDebtRecordInput = Partial<CreateDebtRecordInput>;
+
+export interface DebtPersonSummary {
+  person: string;
+  /** >0 对方欠我，<0 我欠对方，0 已结清 */
+  netCents: number;
+  lendCents: number;
+  repayCents: number;
+  borrowCents: number;
+  returnCents: number;
+  count: number;
+  lastAt: string;
+}
+
+export interface DebtPoolSummary {
+  /** 待收回总额（别人欠我） */
+  receivableCents: number;
+  /** 待归还总额（我欠别人） */
+  payableCents: number;
+  /** 未结清往来对象数 */
+  activePeopleCount: number;
+}
+
+/** GET /api/debts */
+export interface DebtSummaryResponse extends DebtPoolSummary {
+  people: DebtPersonSummary[];
+  records: DebtRecordDTO[];
+}
+
 /** 报销到账记录（独立报销池，不计入月/年收支） */
 export interface ReimbursePayoutDTO {
   id: string;
@@ -200,9 +273,16 @@ export interface StatsResponse {
   reimbursePendingCents: number;
   reimbursePendingCount: number;
   reimbursePool: ReimbursePoolSummary;
+  /** 当月可报销消费总额（分），用于个人自付切换提示 */
+  reimbursableExpenseCents: number;
+  /** 是否已剔除可报销支出 */
+  excludeReimbursable?: boolean;
+  debtSummary: DebtPoolSummary;
   categories: CategoryBreakdownItem[];
+  payments: PaymentBreakdownItem[];
   daily: DailyTotalItem[];
   topMerchants: TopMerchantItem[];
+  topExpenses: LargeExpenseItem[];
   subscriptions: SubscriptionAlert[];
 }
 
@@ -225,7 +305,13 @@ export interface YearlyStatsResponse {
   reimbursePendingCents: number;
   reimbursePendingCount: number;
   reimbursePool: ReimbursePoolSummary;
+  /** 当年可报销消费总额（分） */
+  reimbursableExpenseCents: number;
+  /** 是否已剔除可报销支出 */
+  excludeReimbursable?: boolean;
+  debtSummary: DebtPoolSummary;
   categories: CategoryBreakdownItem[];
+  payments: PaymentBreakdownItem[];
   monthly: MonthlyTotalItem[];
   topMerchants: TopMerchantItem[];
 }
@@ -307,7 +393,9 @@ export interface ListTransactionsQuery {
   month?: string;
   type?: TransactionType;
   category?: string;
+  payment?: string;
   needsReview?: boolean;
+  isAA?: boolean;
   reimbursable?: 'pending' | 'settled' | 'all';
   q?: string;
   limit?: number;

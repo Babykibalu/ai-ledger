@@ -6,6 +6,7 @@ import { transactionRoutes } from './routes/transactions';
 import { accountRoutes } from './routes/account';
 import { reportRoutes } from './routes/reports';
 import { reimbursementRoutes } from './routes/reimbursements';
+import { debtRoutes } from './routes/debts';
 import { apiError, HttpError } from './utils/http';
 
 const app = new Hono<AppEnv>();
@@ -27,6 +28,7 @@ app.route('/api/auth', authRoutes);
 app.route('/api/ingest', ingestRoutes);
 app.route('/api/transactions', transactionRoutes);
 app.route('/api/reimbursements', reimbursementRoutes);
+app.route('/api/debts', debtRoutes);
 app.route('/api', accountRoutes);
 app.route('/api', reportRoutes);
 

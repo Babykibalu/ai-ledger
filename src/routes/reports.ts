@@ -22,11 +22,27 @@ function checkedYear(value: unknown = currentYear()) {
   return value;
 }
 
+function parseBoolQuery(value: string | undefined): boolean {
+  return value === '1' || value === 'true';
+}
+
 reportRoutes.get('/stats', requireAuth, async (c) =>
-  c.json(await computeStats(c.env.DB, checkedMonth(c.req.query('month')))));
+  c.json(await computeStats(
+    c.env.DB,
+    checkedMonth(c.req.query('month')),
+    undefined,
+    new Date(),
+    parseBoolQuery(c.req.query('excludeReimbursable')),
+  )));
 
 reportRoutes.get('/stats/year', requireAuth, async (c) =>
-  c.json(await computeYearlyStats(c.env.DB, checkedYear(c.req.query('year')))));
+  c.json(await computeYearlyStats(
+    c.env.DB,
+    checkedYear(c.req.query('year')),
+    undefined,
+    new Date(),
+    parseBoolQuery(c.req.query('excludeReimbursable')),
+  )));
 
 reportRoutes.get('/subscriptions', requireAuth, async (c) =>
   c.json({ items: await computeSubscriptions(c.env.DB) }));

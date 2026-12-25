@@ -1,9 +1,11 @@
 import type {
   ApiError, AppSettings, AssistantChatRequest, AssistantChatResponse, AuthStatusResponse,
-  CreateReimbursePayoutInput, CreateTransactionInput, IngestItemResult, IngestRequest, IngestResponse,
+  CreateDebtRecordInput, CreateReimbursePayoutInput, CreateTransactionInput,
+  DebtRecordDTO, DebtSummaryResponse, IngestItemResult, IngestRequest, IngestResponse,
   ListTransactionsQuery, ListTransactionsResponse, LoginRequest, LoginResponse,
   MerchantRuleDTO, ReimbursePayoutDTO, ReimburseSummaryResponse, StatsResponse, SubscriptionAlert,
-  TransactionDTO, UpdateReimbursePayoutInput, UpdateSettingsInput, UpdateTransactionInput, YearlyStatsResponse,
+  TransactionDTO, UpdateDebtRecordInput, UpdateReimbursePayoutInput, UpdateSettingsInput,
+  UpdateTransactionInput, YearlyStatsResponse,
 } from '@shared/types';
 
 const TOKEN_KEY = 'ai_ledger_token';
@@ -157,8 +159,10 @@ export const updateTransaction = (id: string, input: UpdateTransactionInput) =>
   request<TransactionDTO>(transactionPath(id), 'PATCH', input);
 export const deleteTransaction = (id: string) =>
   request<{ ok: true }>(transactionPath(id), 'DELETE');
-export const getStats = (month: string) => request<StatsResponse>('/stats' + monthQuery(month));
-export const getYearlyStats = (year: string) => request<YearlyStatsResponse>('/stats/year' + yearQuery(year));
+export const getStats = (month: string, excludeReimbursable = false) =>
+  request<StatsResponse>('/stats' + monthQuery(month) + (excludeReimbursable ? '&excludeReimbursable=1' : ''));
+export const getYearlyStats = (year: string, excludeReimbursable = false) =>
+  request<YearlyStatsResponse>('/stats/year' + yearQuery(year) + (excludeReimbursable ? '&excludeReimbursable=1' : ''));
 export const getSubscriptions = () => request<{ items: SubscriptionAlert[] }>('/subscriptions');
 export const getReimburseSummary = () => request<ReimburseSummaryResponse>('/reimbursements');
 export const createReimbursePayout = (input: CreateReimbursePayoutInput) =>
@@ -167,6 +171,13 @@ export const updateReimbursePayout = (id: string, input: UpdateReimbursePayoutIn
   request<ReimbursePayoutDTO>('/reimbursements/payouts/' + encodeURIComponent(id), 'PATCH', input);
 export const deleteReimbursePayout = (id: string) =>
   request<{ ok: true }>('/reimbursements/payouts/' + encodeURIComponent(id), 'DELETE');
+export const getDebtSummary = () => request<DebtSummaryResponse>('/debts');
+export const createDebtRecord = (input: CreateDebtRecordInput) =>
+  request<DebtRecordDTO>('/debts/records', 'POST', input);
+export const updateDebtRecord = (id: string, input: UpdateDebtRecordInput) =>
+  request<DebtRecordDTO>('/debts/records/' + encodeURIComponent(id), 'PATCH', input);
+export const deleteDebtRecord = (id: string) =>
+  request<{ ok: true }>('/debts/records/' + encodeURIComponent(id), 'DELETE');
 export const listRules = () => request<{ items: MerchantRuleDTO[] }>('/rules');
 export const deleteRule = (id: number) => request<{ ok: true }>('/rules/' + id, 'DELETE');
 export const getSettings = (timeoutMs = 6500) =>

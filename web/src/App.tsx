@@ -26,6 +26,7 @@ import { LedgerPage } from './pages/LedgerPage';
 import { SettingsPage, type SettingsPageProps } from './pages/SettingsPage';
 import { StatsPage } from './pages/StatsPage';
 import { currentMonth } from './utils/format';
+import { loadExcludeReimbursable, saveExcludeReimbursable } from './utils/quickTemplates';
 
 const VALID_TABS = new Set<TabId>(['ledger', 'stats', 'assistant', 'settings']);
 const MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
@@ -152,6 +153,8 @@ function Dashboard(props: Pick<SettingsPageProps,
   const initial = readUrlState();
   const [tab, setTab] = useState<TabId>(initial.tab);
   const [month, setMonth] = useState(initial.month);
+  const [excludeReimbursable, setExcludeReimbursable] = useState<boolean>(() => loadExcludeReimbursable());
+  const [paymentFilter, setPaymentFilter] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<TransactionDTO>();
@@ -159,6 +162,14 @@ function Dashboard(props: Pick<SettingsPageProps,
   const [reviewCount, setReviewCount] = useState(0);
   const [reconnecting, setReconnecting] = useState(false);
   const refresh = useCallback(() => setRefreshKey(n => n + 1), []);
+  const handleExcludeReimbursableChange = useCallback((next: boolean) => {
+    saveExcludeReimbursable(next);
+    setExcludeReimbursable(next);
+  }, []);
+  const handleInspectPayment = useCallback((payment: string) => {
+    setPaymentFilter(payment);
+    setTab('ledger');
+  }, []);
 
   useEffect(() => {
     writeUrlState(tab, month);
@@ -240,8 +251,12 @@ function Dashboard(props: Pick<SettingsPageProps,
     <main id="main-content" tabIndex={-1} className="app-shell outline-none">
       {tab === 'ledger' && <LedgerPage {...common} {...queueProps} customCategories={customCategories}
         budgetCents={monthlyBudgetCents} refreshKey={refreshKey} onDataChanged={refresh}
+        excludeReimbursable={excludeReimbursable} onExcludeReimbursableChange={handleExcludeReimbursableChange}
+        paymentFilter={paymentFilter} onClearPaymentFilter={() => setPaymentFilter('')}
         onOpenQuickAdd={() => setQuickAddOpen(true)} onSelectTransaction={setEditingTx} />}
-      {tab === 'stats' && <StatsPage {...common} customCategories={customCategories} refreshKey={refreshKey} />}
+      {tab === 'stats' && <StatsPage {...common} customCategories={customCategories} refreshKey={refreshKey}
+        excludeReimbursable={excludeReimbursable} onExcludeReimbursableChange={handleExcludeReimbursableChange}
+        onInspectPayment={handleInspectPayment} />}
       {tab === 'assistant' && <AssistantPage {...common} />}
       {tab === 'settings' && <SettingsPage {...props} {...queueProps}
         onRemoveOfflineItem={offline.removeItem} onToast={setToast} />}
