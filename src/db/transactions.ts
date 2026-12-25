@@ -266,11 +266,13 @@ export interface MonthAggregates {
   expenseCents: number;
   incomeCents: number;
   expenseCount: number;
+  incomeCount: number;
   aaPendingCents: number;
   reimbursePendingCents: number;
   reimbursePendingCount: number;
   reimbursableExpenseCents: number;
   categories: CategoryBreakdownItem[];
+  incomeCategories: CategoryBreakdownItem[];
   payments: PaymentBreakdownItem[];
   daily: DailyTotalItem[];
   topMerchants: TopMerchantItem[];
@@ -292,13 +294,14 @@ export async function monthAggregates(
   const catScope = excludeReimbursable
     ? "((type = 'expense' AND is_reimbursable = 0) OR type = 'refund')"
     : "type IN ('expense','refund')";
-  const [totals, cats, payments, daily, merchants, topExp] = await db.batch<Record<string, unknown>>([
+  const [totals, cats, incCats, payments, daily, merchants, topExp] = await db.batch<Record<string, unknown>>([
     db
       .prepare(
         `SELECT
            COALESCE(SUM(CASE WHEN ${expCond} THEN amount_cents WHEN type = 'refund' THEN -amount_cents ELSE 0 END), 0) AS expense,
            COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income,
            COALESCE(SUM(CASE WHEN ${expCond} THEN 1 ELSE 0 END), 0) AS expense_count,
+           COALESCE(SUM(CASE WHEN type = 'income' THEN 1 ELSE 0 END), 0) AS income_count,
            COALESCE(SUM(CASE WHEN type = 'expense' AND is_aa = 1 AND aa_settled = 0 THEN amount_cents ELSE 0 END), 0) AS aa_pending,
            COALESCE(SUM(CASE WHEN type = 'expense' AND is_reimbursable = 1 AND reimburse_settled = 0 THEN amount_cents ELSE 0 END), 0) AS reimburse_pending,
            COALESCE(SUM(CASE WHEN type = 'expense' AND is_reimbursable = 1 AND reimburse_settled = 0 THEN 1 ELSE 0 END), 0) AS reimburse_pending_count,
@@ -317,10 +320,18 @@ export async function monthAggregates(
       .bind(start, end),
     db
       .prepare(
+        `SELECT category, SUM(amount_cents) AS amount, COUNT(*) AS cnt
+         FROM transactions WHERE ${range} AND type = 'income'
+         GROUP BY category HAVING amount > 0 ORDER BY amount DESC`,
+      )
+      .bind(start, end),
+    db
+      .prepare(
         `SELECT COALESCE(NULLIF(TRIM(payment), ''), '其他') AS payment,
            SUM(CASE WHEN ${expCond} THEN amount_cents WHEN type = 'refund' THEN -amount_cents ELSE 0 END) AS expense,
            SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END) AS income,
-           SUM(CASE WHEN ${expCond} THEN 1 ELSE 0 END) AS cnt
+           SUM(CASE WHEN ${expCond} THEN 1 ELSE 0 END) AS cnt,
+           SUM(CASE WHEN type = 'income' THEN 1 ELSE 0 END) AS income_cnt
          FROM transactions WHERE ${range} AND type IN ('expense','refund','income')
          GROUP BY COALESCE(NULLIF(TRIM(payment), ''), '其他')
          HAVING expense > 0 OR income > 0
@@ -354,6 +365,7 @@ export async function monthAggregates(
     expense?: number;
     income?: number;
     expense_count?: number;
+    income_count?: number;
     aa_pending?: number;
     reimburse_pending?: number;
     reimburse_pending_count?: number;
@@ -363,6 +375,7 @@ export async function monthAggregates(
     expenseCents: Math.max(0, Number(t.expense ?? 0)),
     incomeCents: Number(t.income ?? 0),
     expenseCount: Number(t.expense_count ?? 0),
+    incomeCount: Number(t.income_count ?? 0),
     aaPendingCents: Number(t.aa_pending ?? 0),
     reimbursePendingCents: Number(t.reimburse_pending ?? 0),
     reimbursePendingCount: Number(t.reimburse_pending_count ?? 0),
@@ -372,11 +385,17 @@ export async function monthAggregates(
       amountCents: Number(r.amount),
       count: Number(r.cnt),
     })),
+    incomeCategories: (incCats?.results ?? []).map((r) => ({
+      category: String(r.category),
+      amountCents: Number(r.amount),
+      count: Number(r.cnt),
+    })),
     payments: (payments?.results ?? []).map((r) => ({
       payment: String(r.payment),
       expenseCents: Math.max(0, Number(r.expense)),
       incomeCents: Number(r.income),
       count: Number(r.cnt),
+      incomeCount: Number(r.income_cnt ?? 0),
     })),
     daily: (daily?.results ?? []).map((r) => ({
       day: String(r.day),
@@ -401,32 +420,47 @@ export async function monthAggregates(
   };
 }
 
+export async function monthHeadlineCents(
+  db: D1Database,
+  month: string,
+  excludeReimbursable = false,
+): Promise<{ expenseCents: number; incomeCents: number }> {
+  const { start, end } = monthRange(month);
+  const expCond = excludeReimbursable ? "type = 'expense' AND is_reimbursable = 0" : "type = 'expense'";
+  const r = await db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN ${expCond} THEN amount_cents WHEN type = 'refund' THEN -amount_cents ELSE 0 END), 0) AS expense,
+         COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income
+       FROM transactions WHERE occurred_at >= ? AND occurred_at < ?`,
+    )
+    .bind(start, end)
+    .first<{ expense: number; income: number }>();
+  return {
+    expenseCents: Math.max(0, Number(r?.expense ?? 0)),
+    incomeCents: Number(r?.income ?? 0),
+  };
+}
+
 export async function monthExpenseCents(
   db: D1Database,
   month: string,
   excludeReimbursable = false,
 ): Promise<number> {
-  const { start, end } = monthRange(month);
-  const expCond = excludeReimbursable ? "type = 'expense' AND is_reimbursable = 0" : "type = 'expense'";
-  const r = await db
-    .prepare(
-      `SELECT COALESCE(SUM(CASE WHEN ${expCond} THEN amount_cents WHEN type = 'refund' THEN -amount_cents ELSE 0 END), 0) AS expense
-       FROM transactions WHERE occurred_at >= ? AND occurred_at < ?`,
-    )
-    .bind(start, end)
-    .first<{ expense: number }>();
-  return Math.max(0, Number(r?.expense ?? 0));
+  return (await monthHeadlineCents(db, month, excludeReimbursable)).expenseCents;
 }
 
 export interface YearAggregates {
   expenseCents: number;
   incomeCents: number;
   expenseCount: number;
+  incomeCount: number;
   aaPendingCents: number;
   reimbursePendingCents: number;
   reimbursePendingCount: number;
   reimbursableExpenseCents: number;
   categories: CategoryBreakdownItem[];
+  incomeCategories: CategoryBreakdownItem[];
   payments: PaymentBreakdownItem[];
   monthly: MonthlyTotalItem[];
   topMerchants: TopMerchantItem[];
@@ -446,13 +480,14 @@ export async function yearAggregates(
   const catScope = excludeReimbursable
     ? "((type = 'expense' AND is_reimbursable = 0) OR type = 'refund')"
     : "type IN ('expense','refund')";
-  const [totals, cats, payments, monthly, merchants] = await db.batch<Record<string, unknown>>([
+  const [totals, cats, incCats, payments, monthly, merchants] = await db.batch<Record<string, unknown>>([
     db
       .prepare(
         `SELECT
            COALESCE(SUM(CASE WHEN ${expCond} THEN amount_cents WHEN type = 'refund' THEN -amount_cents ELSE 0 END), 0) AS expense,
            COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income,
            COALESCE(SUM(CASE WHEN ${expCond} THEN 1 ELSE 0 END), 0) AS expense_count,
+           COALESCE(SUM(CASE WHEN type = 'income' THEN 1 ELSE 0 END), 0) AS income_count,
            COALESCE(SUM(CASE WHEN type = 'expense' AND is_aa = 1 AND aa_settled = 0 THEN amount_cents ELSE 0 END), 0) AS aa_pending,
            COALESCE(SUM(CASE WHEN type = 'expense' AND is_reimbursable = 1 AND reimburse_settled = 0 THEN amount_cents ELSE 0 END), 0) AS reimburse_pending,
            COALESCE(SUM(CASE WHEN type = 'expense' AND is_reimbursable = 1 AND reimburse_settled = 0 THEN 1 ELSE 0 END), 0) AS reimburse_pending_count,
@@ -471,10 +506,18 @@ export async function yearAggregates(
       .bind(start, end),
     db
       .prepare(
+        `SELECT category, SUM(amount_cents) AS amount, COUNT(*) AS cnt
+         FROM transactions WHERE ${range} AND type = 'income'
+         GROUP BY category HAVING amount > 0 ORDER BY amount DESC`,
+      )
+      .bind(start, end),
+    db
+      .prepare(
         `SELECT COALESCE(NULLIF(TRIM(payment), ''), '其他') AS payment,
            SUM(CASE WHEN ${expCond} THEN amount_cents WHEN type = 'refund' THEN -amount_cents ELSE 0 END) AS expense,
            SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END) AS income,
-           SUM(CASE WHEN ${expCond} THEN 1 ELSE 0 END) AS cnt
+           SUM(CASE WHEN ${expCond} THEN 1 ELSE 0 END) AS cnt,
+           SUM(CASE WHEN type = 'income' THEN 1 ELSE 0 END) AS income_cnt
          FROM transactions WHERE ${range} AND type IN ('expense','refund','income')
          GROUP BY COALESCE(NULLIF(TRIM(payment), ''), '其他')
          HAVING expense > 0 OR income > 0
@@ -486,7 +529,8 @@ export async function yearAggregates(
         `SELECT substr(occurred_at, 1, 7) AS month,
            SUM(CASE WHEN ${expCond} THEN amount_cents WHEN type = 'refund' THEN -amount_cents ELSE 0 END) AS expense,
            SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END) AS income,
-           SUM(CASE WHEN ${expCond} THEN 1 ELSE 0 END) AS cnt
+           SUM(CASE WHEN ${expCond} THEN 1 ELSE 0 END) AS cnt,
+           SUM(CASE WHEN type = 'income' THEN 1 ELSE 0 END) AS income_cnt
          FROM transactions WHERE ${range} GROUP BY month ORDER BY month ASC`,
       )
       .bind(start, end),
@@ -502,6 +546,7 @@ export async function yearAggregates(
     expense?: number;
     income?: number;
     expense_count?: number;
+    income_count?: number;
     aa_pending?: number;
     reimburse_pending?: number;
     reimburse_pending_count?: number;
@@ -511,6 +556,7 @@ export async function yearAggregates(
     expenseCents: Math.max(0, Number(t.expense ?? 0)),
     incomeCents: Number(t.income ?? 0),
     expenseCount: Number(t.expense_count ?? 0),
+    incomeCount: Number(t.income_count ?? 0),
     aaPendingCents: Number(t.aa_pending ?? 0),
     reimbursePendingCents: Number(t.reimburse_pending ?? 0),
     reimbursePendingCount: Number(t.reimburse_pending_count ?? 0),
@@ -520,17 +566,24 @@ export async function yearAggregates(
       amountCents: Number(r.amount),
       count: Number(r.cnt),
     })),
+    incomeCategories: (incCats?.results ?? []).map((r) => ({
+      category: String(r.category),
+      amountCents: Number(r.amount),
+      count: Number(r.cnt),
+    })),
     payments: (payments?.results ?? []).map((r) => ({
       payment: String(r.payment),
       expenseCents: Math.max(0, Number(r.expense)),
       incomeCents: Number(r.income),
       count: Number(r.cnt),
+      incomeCount: Number(r.income_cnt ?? 0),
     })),
     monthly: (monthly?.results ?? []).map((r) => ({
       month: String(r.month),
       expenseCents: Math.max(0, Number(r.expense)),
       incomeCents: Number(r.income),
       count: Number(r.cnt),
+      incomeCount: Number(r.income_cnt ?? 0),
     })),
     topMerchants: (merchants?.results ?? []).map((r) => ({
       merchant: String(r.merchant),
@@ -540,21 +593,34 @@ export async function yearAggregates(
   };
 }
 
+export async function yearHeadlineCents(
+  db: D1Database,
+  year: string,
+  excludeReimbursable = false,
+): Promise<{ expenseCents: number; incomeCents: number }> {
+  const { start, end } = yearRange(year);
+  const expCond = excludeReimbursable ? "type = 'expense' AND is_reimbursable = 0" : "type = 'expense'";
+  const r = await db
+    .prepare(
+      `SELECT
+         COALESCE(SUM(CASE WHEN ${expCond} THEN amount_cents WHEN type = 'refund' THEN -amount_cents ELSE 0 END), 0) AS expense,
+         COALESCE(SUM(CASE WHEN type = 'income' THEN amount_cents ELSE 0 END), 0) AS income
+       FROM transactions WHERE occurred_at >= ? AND occurred_at < ?`,
+    )
+    .bind(start, end)
+    .first<{ expense: number; income: number }>();
+  return {
+    expenseCents: Math.max(0, Number(r?.expense ?? 0)),
+    incomeCents: Number(r?.income ?? 0),
+  };
+}
+
 export async function yearExpenseCents(
   db: D1Database,
   year: string,
   excludeReimbursable = false,
 ): Promise<number> {
-  const { start, end } = yearRange(year);
-  const expCond = excludeReimbursable ? "type = 'expense' AND is_reimbursable = 0" : "type = 'expense'";
-  const r = await db
-    .prepare(
-      `SELECT COALESCE(SUM(CASE WHEN ${expCond} THEN amount_cents WHEN type = 'refund' THEN -amount_cents ELSE 0 END), 0) AS expense
-       FROM transactions WHERE occurred_at >= ? AND occurred_at < ?`,
-    )
-    .bind(start, end)
-    .first<{ expense: number }>();
-  return Math.max(0, Number(r?.expense ?? 0));
+  return (await yearHeadlineCents(db, year, excludeReimbursable)).expenseCents;
 }
 
 export async function dailyInRange(

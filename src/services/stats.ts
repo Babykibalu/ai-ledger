@@ -10,10 +10,10 @@ import {
   dailyInRange,
   expensesSince,
   monthAggregates,
-  monthExpenseCents,
+  monthHeadlineCents,
   needsReviewCount,
   yearAggregates,
-  yearExpenseCents,
+  yearHeadlineCents,
 } from '../db/transactions';
 import { getReimbursePoolSummary } from '../db/reimbursements';
 import { getDebtPoolSummary } from '../db/debts';
@@ -46,7 +46,7 @@ export async function computeStats(
   const weekSpanEnd = weekWindows[weekWindows.length - 1]!.end;
   const [agg, prev, review, subs, weekDays, reimbursePool, debtSummary] = await Promise.all([
     monthAggregates(db, month, excludeReimbursable),
-    monthExpenseCents(db, shiftMonth(month, -1), excludeReimbursable),
+    monthHeadlineCents(db, shiftMonth(month, -1), excludeReimbursable),
     needsReviewCount(db),
     computeSubscriptions(db, now),
     dailyInRange(db, weekSpanStart, weekSpanEnd, excludeReimbursable),
@@ -76,12 +76,14 @@ export async function computeStats(
     incomeCents: agg.incomeCents,
     balanceCents: agg.incomeCents - agg.expenseCents,
     expenseCount: agg.expenseCount,
+    incomeCount: agg.incomeCount,
     avgDailyExpenseCents: elapsedDays > 0 ? Math.round(agg.expenseCents / elapsedDays) : 0,
     avgPerTxCents: agg.expenseCount > 0 ? Math.round(agg.expenseCents / agg.expenseCount) : 0,
     elapsedDays,
     budgetCents: budget,
     budgetUsedRatio: budget > 0 ? Math.round((agg.expenseCents / budget) * 10000) / 10000 : 0,
-    prevMonthExpenseCents: prev,
+    prevMonthExpenseCents: prev.expenseCents,
+    prevMonthIncomeCents: prev.incomeCents,
     thisWeekExpenseCents: thisWeek.expenseCents,
     prevWeekExpenseCents: prevWeek.expenseCents,
     thisWeekLabel: thisWeek.label,
@@ -96,6 +98,7 @@ export async function computeStats(
     excludeReimbursable,
     debtSummary,
     categories: agg.categories,
+    incomeCategories: agg.incomeCategories,
     payments: agg.payments,
     daily: agg.daily,
     topMerchants: agg.topMerchants,
@@ -115,14 +118,14 @@ export async function computeYearlyStats(
   const prevYear = String(Number(year) - 1).padStart(4, '0');
   const [agg, prev, reimbursePool, debtSummary] = await Promise.all([
     yearAggregates(db, year, excludeReimbursable),
-    yearExpenseCents(db, prevYear, excludeReimbursable),
+    yearHeadlineCents(db, prevYear, excludeReimbursable),
     getReimbursePoolSummary(db),
     getDebtPoolSummary(db),
   ]);
   const byMonth = new Map(agg.monthly.map((m) => [m.month, m]));
   const monthly: MonthlyTotalItem[] = Array.from({ length: 12 }, (_, idx) => {
     const key = `${year}-${String(idx + 1).padStart(2, '0')}`;
-    return byMonth.get(key) ?? { month: key, expenseCents: 0, incomeCents: 0, count: 0 };
+    return byMonth.get(key) ?? { month: key, expenseCents: 0, incomeCents: 0, count: 0, incomeCount: 0 };
   });
   const activeMonths = monthly.filter((m) => m.expenseCents > 0).length;
   const elapsedDays = elapsedDaysInYear(year, now);
@@ -133,6 +136,7 @@ export async function computeYearlyStats(
     incomeCents: agg.incomeCents,
     balanceCents: agg.incomeCents - agg.expenseCents,
     expenseCount: agg.expenseCount,
+    incomeCount: agg.incomeCount,
     avgMonthlyExpenseCents: activeMonths > 0 ? Math.round(agg.expenseCents / activeMonths) : 0,
     avgDailyExpenseCents: elapsedDays > 0 ? Math.round(agg.expenseCents / elapsedDays) : 0,
     avgPerTxCents: agg.expenseCount > 0 ? Math.round(agg.expenseCents / agg.expenseCount) : 0,
@@ -140,7 +144,8 @@ export async function computeYearlyStats(
     activeMonths,
     budgetCents,
     budgetUsedRatio: budgetCents > 0 ? Math.round((agg.expenseCents / budgetCents) * 10000) / 10000 : 0,
-    prevYearExpenseCents: prev,
+    prevYearExpenseCents: prev.expenseCents,
+    prevYearIncomeCents: prev.incomeCents,
     aaPendingCents: agg.aaPendingCents,
     reimbursePendingCents: Math.max(0, reimbursePool.balanceCents),
     reimbursePendingCount: reimbursePool.expenseCount,
@@ -149,6 +154,7 @@ export async function computeYearlyStats(
     excludeReimbursable,
     debtSummary,
     categories: agg.categories,
+    incomeCategories: agg.incomeCategories,
     payments: agg.payments,
     monthly,
     topMerchants: agg.topMerchants,

@@ -34,6 +34,7 @@ export interface StatsPageProps {
 }
 
 type ReportMode = 'month' | 'year';
+type FlowMode = 'expense' | 'income';
 type MonthChartView = 'dailyLine' | 'weeklyLine' | 'dailyBar';
 type YearChartView = 'line' | 'bar';
 
@@ -42,9 +43,9 @@ interface RatioMeta {
   direction: 'up' | 'down' | 'flat';
 }
 
-function calcRatio(current: number, previous: number, emptyLabel: string): RatioMeta {
+function calcRatio(current: number, previous: number, emptyLabel: string, zeroBothLabel = '均无支出'): RatioMeta {
   if (previous <= 0) {
-    if (current <= 0) return { text: '均无支出', direction: 'flat' };
+    if (current <= 0) return { text: zeroBothLabel, direction: 'flat' };
     return { text: emptyLabel, direction: 'flat' };
   }
   const delta = current - previous;
@@ -54,9 +55,17 @@ function calcRatio(current: number, previous: number, emptyLabel: string): Ratio
   return { text: '持平 0.0%', direction: 'flat' };
 }
 
-function ratioBadgeStyle(direction: RatioMeta['direction']): string {
-  if (direction === 'up') return 'bg-[var(--danger-soft)] text-[var(--danger)]';
-  if (direction === 'down') return 'bg-[var(--positive-soft)] text-[var(--positive)]';
+function ratioBadgeStyle(direction: RatioMeta['direction'], positiveWhenUp = false): string {
+  if (direction === 'up') {
+    return positiveWhenUp
+      ? 'bg-[var(--positive-soft)] text-[var(--positive)]'
+      : 'bg-[var(--danger-soft)] text-[var(--danger)]';
+  }
+  if (direction === 'down') {
+    return positiveWhenUp
+      ? 'bg-[var(--danger-soft)] text-[var(--danger)]'
+      : 'bg-[var(--positive-soft)] text-[var(--positive)]';
+  }
   return 'bg-card text-muted border border-line';
 }
 
@@ -65,7 +74,7 @@ function formatMonthLabel(month: string): string {
   return `${y} 年 ${Number(m)} 月`;
 }
 
-function padDailyPoints(stats: StatsResponse): TrendPoint[] {
+function padDailyPoints(stats: StatsResponse, flowMode: FlowMode = 'expense'): TrendPoint[] {
   const byDay = new Map(stats.daily.map(d => [d.day, d]));
   const [y, m] = stats.month.split('-').map(Number) as [number, number];
   const totalDaysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
@@ -81,8 +90,10 @@ function padDailyPoints(stats: StatsResponse): TrendPoint[] {
       key,
       axisLabel: `${dayNum}日`,
       detailLabel: `${stats.month.slice(5)}-${dd}`,
-      valueCents: row?.expenseCents ?? 0,
-      subText: row?.incomeCents ? `收入 ${money(row.incomeCents)}` : undefined,
+      valueCents: flowMode === 'income' ? (row?.incomeCents ?? 0) : (row?.expenseCents ?? 0),
+      subText: flowMode === 'income'
+        ? (row?.expenseCents ? `支出 ${money(row.expenseCents)}` : undefined)
+        : (row?.incomeCents ? `收入 ${money(row.incomeCents)}` : undefined),
     };
   });
 }
@@ -122,6 +133,8 @@ function CategoryDonut({
   onSelect,
   onInspect,
   title,
+  totalLabel = '分类合计',
+  emptyText = '暂无正支出记录',
 }: {
   categories: readonly CategoryBreakdownItem[];
   customCategories: readonly CustomCategory[];
@@ -129,6 +142,8 @@ function CategoryDonut({
   onSelect: (id: string) => void;
   onInspect: (id: string) => void;
   title: string;
+  totalLabel?: string;
+  emptyText?: string;
 }) {
   const total = categories.reduce((sum, item) => sum + Math.max(0, item.amountCents), 0);
   let offset = 0;
@@ -161,11 +176,11 @@ function CategoryDonut({
           </circle>)}
       </svg>
       <div aria-live="polite" className="pointer-events-none absolute inset-9 grid content-center text-center">
-        <span className="truncate text-[11px] text-muted">{focus?.name ?? '分类合计'}</span>
+        <span className="truncate text-[11px] text-muted">{focus?.name ?? totalLabel}</span>
         <MoneyDisplay cents={focus?.amountCents ?? total} className="mt-0.5 justify-center text-base font-semibold" />
         <small className="text-[11px] text-muted">{focus ? `${focus.count} 笔 · 再点看明细` : `${count} 笔`}</small>
       </div>
-    </div> : <p className="text-muted">暂无正支出记录</p>}
+    </div> : <p className="text-muted">{emptyText}</p>}
 
     <div className="space-y-1.5">
       {slices.map(item => <button key={item.category} type="button"
@@ -237,15 +252,25 @@ const PAYMENT_PALETTE = ['#2563EB', '#0EA5E9', '#10B981', '#F59E0B', '#8B5CF6', 
 function PaymentBreakdownCard({
   title,
   items,
+  flowMode = 'expense',
   onInspectPayment,
 }: {
   title: string;
   items: readonly PaymentBreakdownItem[];
+  flowMode?: FlowMode;
   onInspectPayment?: (payment: string) => void;
 }) {
-  const expenses = items.filter(p => p.expenseCents > 0);
-  const total = expenses.reduce((sum, p) => sum + p.expenseCents, 0);
-  if (!expenses.length) return null;
+  const isIncome = flowMode === 'income';
+  const rows = items
+    .map(p => ({
+      payment: p.payment,
+      amountCents: isIncome ? p.incomeCents : p.expenseCents,
+      count: isIncome ? (p.incomeCount ?? 0) : p.count,
+    }))
+    .filter(p => p.amountCents > 0)
+    .sort((a, b) => b.amountCents - a.amountCents);
+  const total = rows.reduce((sum, p) => sum + p.amountCents, 0);
+  if (!rows.length) return null;
   return <section className="card space-y-3">
     <div className="flex items-center justify-between gap-2">
       <h2 className="flex items-center gap-1.5 text-base font-semibold">
@@ -255,16 +280,16 @@ function PaymentBreakdownCard({
       {onInspectPayment && <span className="text-[11px] text-muted">点账户看明细</span>}
     </div>
     <div className="space-y-2">
-      {expenses.map((item, idx) => {
-        const share = total > 0 ? (item.expenseCents / total) * 100 : 0;
+      {rows.map((item, idx) => {
+        const share = total > 0 ? (item.amountCents / total) * 100 : 0;
         const color = PAYMENT_PALETTE[idx % PAYMENT_PALETTE.length]!;
         const inner = <>
           <div className="flex items-center gap-2">
             <span className="size-2.5 shrink-0 rounded-full" style={{ background: color }} aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate font-medium">{item.payment}</span>
-            <span className="shrink-0 text-xs text-muted">{item.count} 笔</span>
+            {item.count > 0 && <span className="shrink-0 text-xs text-muted">{item.count} 笔</span>}
             <span className="num-inline w-11 shrink-0 text-right text-xs text-muted">{share.toFixed(1)}%</span>
-            <b className="num-inline min-w-[70px] shrink-0 text-right font-semibold">{money(item.expenseCents)}</b>
+            <b className="num-inline min-w-[70px] shrink-0 text-right font-semibold">{money(item.amountCents)}</b>
             {onInspectPayment && <ChevronRight size={14} className="shrink-0 text-muted" aria-hidden="true" />}
           </div>
           <div className="h-1.5 overflow-hidden rounded-full bg-[var(--card-soft)]">
@@ -389,6 +414,7 @@ export function StatsPage({
   onToast,
 }: StatsPageProps) {
   const [mode, setMode] = useState<ReportMode>('month');
+  const [flowMode, setFlowMode] = useState<FlowMode>('expense');
   const [monthChartView, setMonthChartView] = useState<MonthChartView>('dailyLine');
   const [yearChartView, setYearChartView] = useState<YearChartView>('line');
   const [year, setYear] = useState(() => month.slice(0, 4));
@@ -483,20 +509,29 @@ export function StatsPage({
       </div>}
 
       <div className="flex items-center gap-1.5">
-        <button type="button" aria-pressed={excludeReimbursable}
+        {flowMode === 'expense' && <button type="button" aria-pressed={excludeReimbursable}
           onClick={() => onExcludeReimbursableChange(!excludeReimbursable)}
           className={'rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ' +
             (excludeReimbursable
               ? 'border-accent bg-accent text-white'
               : 'border-line bg-card text-muted hover:border-accent hover:text-ink')}>
           {excludeReimbursable ? '个人自付' : '含可报销'}
-        </button>
+        </button>}
         <button type="button" className="btn-secondary inline-flex items-center gap-1.5 !rounded-full !px-3 !py-1.5 text-xs font-medium"
           disabled={exporting} onClick={download}>
           <Download size={13} aria-hidden="true" />
           <span>{exporting ? '导出中…' : 'CSV'}</span>
         </button>
       </div>
+    </div>
+
+    <div className="segmented grid-cols-2" role="tablist" aria-label="收支维度切换">
+      {([['expense', '支出统计'], ['income', '收入统计']] as const).map(([key, label]) =>
+        <button key={key} type="button" role="tab" aria-selected={flowMode === key}
+          className="segmented-item !py-1.5 text-xs"
+          onClick={() => { setFlowMode(key); setSelected(''); setDetailCategory(''); }}>
+          {label}
+        </button>)}
     </div>
   </header>;
 
@@ -509,15 +544,26 @@ export function StatsPage({
       </div> : <p className="py-8 text-center text-xs text-muted" role="status">正在汇总年报…</p>}
     </div>;
 
-    const yoy = calcRatio(yearly.expenseCents, yearly.prevYearExpenseCents, '去年无正支出');
-    const peak = Math.max(1, ...yearly.monthly.map(m => m.expenseCents));
-    const maxMonth = yearly.monthly.reduce((best, cur) => cur.expenseCents > best.expenseCents ? cur : best, yearly.monthly[0]);
+    const isIncome = flowMode === 'income';
+    const yearTotalCents = isIncome ? yearly.incomeCents : yearly.expenseCents;
+    const yearIncomeCount = yearly.incomeCount ?? yearly.monthly.reduce((sum, m) => sum + (m.incomeCount ?? 0), 0);
+    const yearActiveIncomeMonths = yearly.monthly.filter(m => m.incomeCents > 0).length;
+    const avgMonthlyIncomeCents = yearActiveIncomeMonths > 0 ? Math.round(yearly.incomeCents / yearActiveIncomeMonths) : 0;
+    const avgPerIncomeCents = yearIncomeCount > 0 ? Math.round(yearly.incomeCents / yearIncomeCount) : 0;
+    const yoy = isIncome
+      ? calcRatio(yearly.incomeCents, yearly.prevYearIncomeCents ?? 0, '去年无收入', '均无收入')
+      : calcRatio(yearly.expenseCents, yearly.prevYearExpenseCents, '去年无正支出');
+    const getMonthVal = (m: typeof yearly.monthly[number]) => isIncome ? m.incomeCents : m.expenseCents;
+    const peak = Math.max(1, ...yearly.monthly.map(getMonthVal));
+    const maxMonth = yearly.monthly.reduce((best, cur) => getMonthVal(cur) > getMonthVal(best) ? cur : best, yearly.monthly[0]);
     const yearPoints: TrendPoint[] = yearly.monthly.map((m, idx) => ({
       key: m.month,
       axisLabel: `${idx + 1}月`,
       detailLabel: `${year} 年 ${idx + 1} 月`,
-      valueCents: m.expenseCents,
-      subText: m.count > 0 ? `${m.count} 笔` : '无消费',
+      valueCents: getMonthVal(m),
+      subText: isIncome
+        ? ((m.incomeCount ?? 0) > 0 ? `${m.incomeCount} 笔入账` : m.incomeCents > 0 ? '有收入' : '无收入')
+        : (m.count > 0 ? `${m.count} 笔` : '无消费'),
     }));
 
     return <div className="space-y-4 text-sm">
@@ -527,26 +573,55 @@ export function StatsPage({
           <div className="min-w-0 space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs font-medium" style={{ color: 'var(--statement-sub)' }}>
-                {year} 年{excludeReimbursable ? '个人自付' : '总支出'}
+                {isIncome
+                  ? `${year} 年总收入`
+                  : `${year} 年${excludeReimbursable ? '个人自付' : '总支出'}`}
               </span>
               <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
                 style={{ background: 'var(--statement-pill-bg)', color: 'var(--statement-pill-text)' }}>
                 同比 {yoy.text}
               </span>
             </div>
-            <MoneyDisplay cents={yearly.expenseCents} className="text-[38px] font-bold leading-none sm:text-[42px]" />
+            <MoneyDisplay cents={yearTotalCents} className="text-[38px] font-bold leading-none sm:text-[42px]" />
             <p className="text-xs" style={{ color: 'var(--statement-sub)' }}>
-              共 {yearly.expenseCount} 笔消费
-              {yearly.budgetCents > 0 ? `，年度预算 ${money(yearly.budgetCents)}` : ''}
-              {excludeReimbursable && yearly.reimbursableExpenseCents > 0
-                ? ` · 已剔除可报销 ${money(yearly.reimbursableExpenseCents)}`
-                : ''}
+              {isIncome
+                ? `共 ${yearIncomeCount} 笔入账 · 全年支出 ${money(yearly.expenseCents)}`
+                : <>
+                  共 {yearly.expenseCount} 笔消费
+                  {yearly.budgetCents > 0 ? `，年度预算 ${money(yearly.budgetCents)}` : ''}
+                  {excludeReimbursable && yearly.reimbursableExpenseCents > 0
+                    ? ` · 已剔除可报销 ${money(yearly.reimbursableExpenseCents)}`
+                    : ''}
+                </>}
             </p>
           </div>
-          {yearly.budgetCents > 0 && <BudgetRing ratio={yearly.budgetUsedRatio} over={yearly.budgetUsedRatio > 1} size={76} />}
+          {!isIncome && yearly.budgetCents > 0 && <BudgetRing ratio={yearly.budgetUsedRatio} over={yearly.budgetUsedRatio > 1} size={76} />}
         </div>
 
-        <div className="statement-divider grid grid-cols-2 gap-3 border-t pt-3.5 sm:grid-cols-4">
+        {isIncome ? <div className="statement-divider grid grid-cols-2 gap-3 border-t pt-3.5 sm:grid-cols-4">
+          <div>
+            <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>月均收入</small>
+            <b className="num-inline mt-0.5 block text-sm font-semibold">{money(avgMonthlyIncomeCents)}</b>
+            <small className="text-[10px]" style={{ color: 'var(--statement-sub)' }}>
+              {yearActiveIncomeMonths > 0 ? `有收入 ${yearActiveIncomeMonths} 月` : '暂无收入'}
+            </small>
+          </div>
+          <div>
+            <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>笔均收入</small>
+            <b className="num-inline mt-0.5 block text-sm font-semibold">{money(avgPerIncomeCents)}</b>
+            <small className="text-[10px]" style={{ color: 'var(--statement-sub)' }}>每笔平均</small>
+          </div>
+          <div>
+            <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>全年支出</small>
+            <b className="num-inline mt-0.5 block text-sm font-semibold">{money(yearly.expenseCents)}</b>
+            <small className="text-[10px]" style={{ color: 'var(--statement-sub)' }}>{yearly.expenseCount} 笔</small>
+          </div>
+          <div>
+            <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>全年结余</small>
+            <b className="num-inline mt-0.5 block text-sm font-semibold">{money(yearly.balanceCents)}</b>
+            <small className="text-[10px]" style={{ color: 'var(--statement-sub)' }}>收支差额</small>
+          </div>
+        </div> : <div className="statement-divider grid grid-cols-2 gap-3 border-t pt-3.5 sm:grid-cols-4">
           <div>
             <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>日均支出</small>
             <b className="num-inline mt-0.5 block text-sm font-semibold">{money(yearly.avgDailyExpenseCents)}</b>
@@ -571,20 +646,20 @@ export function StatsPage({
             <b className="num-inline mt-0.5 block text-sm font-semibold">{money(yearly.balanceCents)}</b>
             <small className="text-[10px]" style={{ color: 'var(--statement-sub)' }}>收 {money(yearly.incomeCents)}</small>
           </div>
-        </div>
+        </div>}
       </section>
 
       <ReimbursePoolCard pool={yearly.reimbursePool} />
       <DebtPoolCard debt={yearly.debtSummary} />
 
-      {yearly.aaPendingCents > 0 && <div className="card flex items-center justify-between !py-3">
+      {!isIncome && yearly.aaPendingCents > 0 && <div className="card flex items-center justify-between !py-3">
         <span className="text-xs text-muted">AA 待结金额</span>
         <b className="num-inline text-sm font-semibold">{money(yearly.aaPendingCents)}</b>
       </div>}
 
       <section className="card space-y-3">
         <div className="flex items-center justify-between gap-2">
-          <h2 className="text-base font-semibold">1–12 月支出趋势</h2>
+          <h2 className="text-base font-semibold">1–12 月{isIncome ? '收入' : '支出'}趋势</h2>
           <div className="segmented grid-cols-2" role="group" aria-label="年报图表样式">
             {([['line', '折线图'], ['bar', '柱状图']] as const).map(([key, label]) =>
               <button key={key} type="button" className="segmented-item !px-3 !py-1 text-xs"
@@ -593,31 +668,32 @@ export function StatsPage({
               </button>)}
           </div>
         </div>
-        {yearly.expenseCents > 0 ? <>
+        {yearTotalCents > 0 ? <>
           {yearChartView === 'line' ? <TrendLineChart
             points={yearPoints}
-            avgCents={yearly.avgMonthlyExpenseCents}
+            avgCents={isIncome ? avgMonthlyIncomeCents : yearly.avgMonthlyExpenseCents}
             avgLabel="月均"
             actionLabel="查看当月"
             onAction={pt => { onMonthChange(pt.key); setMode('month'); }}
-            ariaLabel={`${year}年各月支出折线图`}
+            ariaLabel={`${year}年各月${isIncome ? '收入' : '支出'}折线图`}
           /> : <div className="flex h-44 gap-1.5 pt-6">
             {yearly.monthly.map((item, idx) => {
               const monthNum = idx + 1;
-              const pct = item.expenseCents > 0 ? Math.max(6, item.expenseCents / peak * 100) : 0;
-              const isPeak = maxMonth && item.month === maxMonth.month && item.expenseCents > 0;
+              const val = getMonthVal(item);
+              const pct = val > 0 ? Math.max(6, val / peak * 100) : 0;
+              const isPeak = maxMonth && item.month === maxMonth.month && val > 0;
               return <button key={item.month} type="button"
                 className="group relative flex min-w-0 flex-1 flex-col justify-end text-left"
-                aria-label={`${year}年${monthNum}月 支出 ${money(item.expenseCents)}`}
+                aria-label={`${year}年${monthNum}月 ${isIncome ? '收入' : '支出'} ${money(val)}`}
                 onClick={() => { onMonthChange(item.month); setMode('month'); }}>
                 <span className="pointer-events-none absolute -top-6 z-10 hidden whitespace-nowrap rounded-lg border border-line bg-card px-2 py-1 text-xs shadow-card group-hover:block group-focus:block"
                   style={idx < 6 ? { left: 0 } : { right: 0 }}>
-                  {monthNum}月 {money(item.expenseCents)}
+                  {monthNum}月 {money(val)}
                 </span>
                 <div className="flex flex-1 items-end border-b border-line pb-0.5">
                   <div className={'w-full rounded-t transition-[height,background-color] duration-200 ' +
-                    (item.expenseCents > 0 ? (isPeak ? 'bg-accent' : 'bg-accent/70 group-hover:bg-accent') : 'bg-line/50')}
-                    style={{ height: (item.expenseCents > 0 ? pct : 3) + '%' }} />
+                    (val > 0 ? (isPeak ? 'bg-accent' : 'bg-accent/70 group-hover:bg-accent') : 'bg-line/50')}
+                    style={{ height: (val > 0 ? pct : 3) + '%' }} />
                 </div>
                 <small className={'mt-1 block text-center text-[11px] ' + (isPeak ? 'font-bold text-accent' : 'text-muted')}>
                   {monthNum}月
@@ -626,30 +702,51 @@ export function StatsPage({
             })}
           </div>}
           <div className="ledger-divider pt-1">
-            {yearly.monthly.filter(m => m.expenseCents > 0 || m.incomeCents > 0).map(item => {
+            {yearly.monthly.filter(m => isIncome ? m.incomeCents > 0 : (m.expenseCents > 0 || m.incomeCents > 0)).map(item => {
               const mNum = Number(item.month.slice(5));
               return <button key={item.month} type="button"
                 className="flex w-full items-center justify-between rounded-xl px-1.5 py-2.5 text-left transition-colors hover:bg-[var(--card-soft)]"
                 onClick={() => { onMonthChange(item.month); setMode('month'); }}>
-                <span className="font-medium">{mNum} 月 <small className="ml-1 text-muted">{item.count} 笔</small></span>
+                <span className="font-medium">
+                  {mNum} 月 <small className="ml-1 text-muted">{isIncome ? `${item.incomeCount ?? 0} 笔` : `${item.count} 笔`}</small>
+                </span>
                 <span className="flex items-center gap-2.5">
-                  {item.incomeCents > 0 && <small className="text-[var(--positive)]">收 {money(item.incomeCents)}</small>}
-                  <b className="num-inline font-semibold">{money(item.expenseCents)}</b>
+                  {isIncome
+                    ? <>
+                      {item.expenseCents > 0 && <small className="text-muted">支 {money(item.expenseCents)}</small>}
+                      <b className="num-inline font-semibold text-[var(--positive)]">+{money(item.incomeCents)}</b>
+                    </>
+                    : <>
+                      {item.incomeCents > 0 && <small className="text-[var(--positive)]">收 {money(item.incomeCents)}</small>}
+                      <b className="num-inline font-semibold">{money(item.expenseCents)}</b>
+                    </>}
                   <ChevronRight size={15} className="text-muted" aria-hidden="true" />
                 </span>
               </button>;
             })}
           </div>
-        </> : <p className="text-muted">{year} 年暂无消费记录</p>}
+        </> : <p className="text-muted">{year} 年暂无{isIncome ? '收入' : '消费'}记录</p>}
       </section>
 
-      <CategoryDonut title="年度支出构成" categories={yearly.categories}
-        customCategories={customCategories} selected={selected} onSelect={toggleCategory}
-        onInspect={setDetailCategory} />
-      <PaymentBreakdownCard title="年度账户与银行卡支出" items={yearly.payments ?? []} />
-      <TopMerchantsCard title="年度高频商户" items={yearly.topMerchants} />
+      <CategoryDonut
+        title={isIncome ? '年度收入来源构成' : '年度支出构成'}
+        totalLabel={isIncome ? '收入合计' : '分类合计'}
+        emptyText={isIncome ? '暂无收入记录' : '暂无正支出记录'}
+        categories={isIncome ? (yearly.incomeCategories ?? []) : yearly.categories}
+        customCategories={customCategories}
+        selected={selected}
+        onSelect={toggleCategory}
+        onInspect={setDetailCategory}
+      />
+      <PaymentBreakdownCard
+        title={isIncome ? '年度入账账户与银行卡' : '年度账户与银行卡支出'}
+        flowMode={flowMode}
+        items={yearly.payments ?? []}
+      />
+      {!isIncome && <TopMerchantsCard title="年度高频商户" items={yearly.topMerchants} />}
       {detailCategory && <CategoryDetailSheet
         categoryId={detailCategory}
+        kind={flowMode}
         periodMode="year"
         periodValue={year}
         customCategories={customCategories}
@@ -671,18 +768,30 @@ export function StatsPage({
     </div> : <p className="py-8 text-center text-xs text-muted" role="status">正在加载统计…</p>}
   </div>;
 
-  const mom = calcRatio(stats.expenseCents, stats.prevMonthExpenseCents, '上月无支出');
-  const wow = calcRatio(stats.thisWeekExpenseCents, stats.prevWeekExpenseCents, '上周无支出');
-  const dailyPoints = padDailyPoints(stats);
+  const isIncome = flowMode === 'income';
+  const monthIncomeCount = stats.incomeCount ?? (stats.incomeCategories ?? []).reduce((s, c) => s + c.count, 0);
+  const avgDailyIncomeCents = stats.elapsedDays > 0 ? Math.round(stats.incomeCents / stats.elapsedDays) : 0;
+  const avgPerIncomeCents = monthIncomeCount > 0 ? Math.round(stats.incomeCents / monthIncomeCount) : 0;
+  const thisWeekIncomeCents = stats.weekly[stats.weekly.length - 1]?.incomeCents ?? 0;
+  const prevWeekIncomeCents = stats.weekly[stats.weekly.length - 2]?.incomeCents ?? 0;
+  const mom = isIncome
+    ? calcRatio(stats.incomeCents, stats.prevMonthIncomeCents ?? 0, '上月无收入', '均无收入')
+    : calcRatio(stats.expenseCents, stats.prevMonthExpenseCents, '上月无支出');
+  const wow = isIncome
+    ? calcRatio(thisWeekIncomeCents, prevWeekIncomeCents, '上周无收入', '均无收入')
+    : calcRatio(stats.thisWeekExpenseCents, stats.prevWeekExpenseCents, '上周无支出');
+  const dailyPoints = padDailyPoints(stats, flowMode);
   const weeklyPoints: TrendPoint[] = stats.weekly.map((w, i) => ({
     key: w.weekStart,
     axisLabel: i === stats.weekly.length - 1 ? '本周' : w.weekStart.slice(5),
     detailLabel: w.label,
-    valueCents: w.expenseCents,
-    subText: w.count > 0 ? `${w.count} 笔` : '无消费',
+    valueCents: isIncome ? w.incomeCents : w.expenseCents,
+    subText: isIncome
+      ? (w.incomeCents > 0 ? `支出 ${money(w.expenseCents)}` : '无收入')
+      : (w.count > 0 ? `${w.count} 笔` : '无消费'),
   }));
   const weeklyAvg = stats.weekly.length
-    ? Math.round(stats.weekly.reduce((sum, w) => sum + w.expenseCents, 0) / stats.weekly.length)
+    ? Math.round(stats.weekly.reduce((sum, w) => sum + (isIncome ? w.incomeCents : w.expenseCents), 0) / stats.weekly.length)
     : 0;
   const dailyPeak = Math.max(1, ...dailyPoints.map(d => d.valueCents));
   const subscriptions = new Map<string, SubscriptionAlert>();
@@ -699,27 +808,52 @@ export function StatsPage({
         <div className="min-w-0 space-y-1.5">
           <div className="flex items-center gap-2">
             <span className="text-xs font-medium" style={{ color: 'var(--statement-sub)' }}>
-              {excludeReimbursable ? '本月个人自付' : '本月支出'}
+              {isIncome ? '本月收入' : (excludeReimbursable ? '本月个人自付' : '本月支出')}
             </span>
             <span className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
               style={{ background: 'var(--statement-pill-bg)', color: 'var(--statement-pill-text)' }}>
-              {stats.expenseCount} 笔
+              {isIncome ? monthIncomeCount : stats.expenseCount} 笔
             </span>
           </div>
-          <MoneyDisplay cents={stats.expenseCents} className="text-[38px] font-bold leading-none sm:text-[42px]" />
+          <MoneyDisplay cents={isIncome ? stats.incomeCents : stats.expenseCents} className="text-[38px] font-bold leading-none sm:text-[42px]" />
           <p className="text-xs" style={{ color: 'var(--statement-sub)' }}>
-            {stats.budgetCents > 0
-              ? `月预算 ${money(stats.budgetCents)}，已用 ${(stats.budgetUsedRatio * 100).toFixed(1)}%`
-              : '未设置月预算'}
-            {excludeReimbursable && stats.reimbursableExpenseCents > 0
-              ? ` · 已剔除可报销 ${money(stats.reimbursableExpenseCents)}`
-              : ''}
+            {isIncome
+              ? `本月支出 ${money(stats.expenseCents)} · 结余 ${money(stats.balanceCents)}`
+              : <>
+                {stats.budgetCents > 0
+                  ? `月预算 ${money(stats.budgetCents)}，已用 ${(stats.budgetUsedRatio * 100).toFixed(1)}%`
+                  : '未设置月预算'}
+                {excludeReimbursable && stats.reimbursableExpenseCents > 0
+                  ? ` · 已剔除可报销 ${money(stats.reimbursableExpenseCents)}`
+                  : ''}
+              </>}
           </p>
         </div>
-        {stats.budgetCents > 0 && <BudgetRing ratio={stats.budgetUsedRatio} over={stats.budgetUsedRatio > 1} size={76} />}
+        {!isIncome && stats.budgetCents > 0 && <BudgetRing ratio={stats.budgetUsedRatio} over={stats.budgetUsedRatio > 1} size={76} />}
       </div>
 
-      <div className="statement-divider grid grid-cols-2 gap-3 border-t pt-3.5 sm:grid-cols-4">
+      {isIncome ? <div className="statement-divider grid grid-cols-2 gap-3 border-t pt-3.5 sm:grid-cols-4">
+        <div>
+          <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>日均收入</small>
+          <b className="num-inline mt-0.5 block text-sm font-semibold">{money(avgDailyIncomeCents)}</b>
+          <small className="text-[10px]" style={{ color: 'var(--statement-sub)' }}>
+            {stats.elapsedDays > 0 ? `已过 ${stats.elapsedDays} 天` : '暂无天数'}
+          </small>
+        </div>
+        <div>
+          <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>笔均收入</small>
+          <b className="num-inline mt-0.5 block text-sm font-semibold">{money(avgPerIncomeCents)}</b>
+          <small className="text-[10px]" style={{ color: 'var(--statement-sub)' }}>每笔平均</small>
+        </div>
+        <div>
+          <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>本月支出</small>
+          <b className="num-inline mt-0.5 block text-sm font-semibold">{money(stats.expenseCents)}</b>
+        </div>
+        <div>
+          <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>本月结余</small>
+          <b className="num-inline mt-0.5 block text-sm font-semibold">{money(stats.balanceCents)}</b>
+        </div>
+      </div> : <div className="statement-divider grid grid-cols-2 gap-3 border-t pt-3.5 sm:grid-cols-4">
         <div>
           <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>日均支出</small>
           <b className="num-inline mt-0.5 block text-sm font-semibold">{money(stats.avgDailyExpenseCents)}</b>
@@ -740,31 +874,31 @@ export function StatsPage({
           <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>本月结余</small>
           <b className="num-inline mt-0.5 block text-sm font-semibold">{money(stats.balanceCents)}</b>
         </div>
-      </div>
+      </div>}
     </section>
 
-    <ForecastAndAnomalyCard stats={stats} customCategories={customCategories} />
+    {!isIncome && <ForecastAndAnomalyCard stats={stats} customCategories={customCategories} />}
     <ReimbursePoolCard pool={stats.reimbursePool} />
     <DebtPoolCard debt={stats.debtSummary} />
 
-    {stats.aaPendingCents > 0 && <div className="card flex items-center justify-between !py-3">
+    {!isIncome && stats.aaPendingCents > 0 && <div className="card flex items-center justify-between !py-3">
       <span className="text-xs text-muted">AA 待结金额</span>
       <b className="num-inline text-sm font-semibold">{money(stats.aaPendingCents)}</b>
     </div>}
 
     <section className="card space-y-3">
-      <h2 className="text-base font-semibold">周环比与月环比</h2>
+      <h2 className="text-base font-semibold">{isIncome ? '收入周环比与月环比' : '周环比与月环比'}</h2>
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <div className="inset-surface space-y-2 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-ink">周环比</span>
-            <span className={'num-inline rounded-full px-2 py-0.5 text-[11px] font-semibold ' + ratioBadgeStyle(wow.direction)}>
+            <span className={'num-inline rounded-full px-2 py-0.5 text-[11px] font-semibold ' + ratioBadgeStyle(wow.direction, isIncome)}>
               {wow.text}
             </span>
           </div>
           <CompareBar
-            current={stats.thisWeekExpenseCents}
-            previous={stats.prevWeekExpenseCents}
+            current={isIncome ? thisWeekIncomeCents : stats.thisWeekExpenseCents}
+            previous={isIncome ? prevWeekIncomeCents : stats.prevWeekExpenseCents}
             currentLabel={`本周 (${stats.thisWeekLabel})`}
             previousLabel={`上周 (${stats.prevWeekLabel})`}
           />
@@ -772,13 +906,13 @@ export function StatsPage({
         <div className="inset-surface space-y-2 p-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-semibold text-ink">月环比</span>
-            <span className={'num-inline rounded-full px-2 py-0.5 text-[11px] font-semibold ' + ratioBadgeStyle(mom.direction)}>
+            <span className={'num-inline rounded-full px-2 py-0.5 text-[11px] font-semibold ' + ratioBadgeStyle(mom.direction, isIncome)}>
               {mom.text}
             </span>
           </div>
           <CompareBar
-            current={stats.expenseCents}
-            previous={stats.prevMonthExpenseCents}
+            current={isIncome ? stats.incomeCents : stats.expenseCents}
+            previous={isIncome ? (stats.prevMonthIncomeCents ?? 0) : stats.prevMonthExpenseCents}
             currentLabel={`本月 (${stats.month})`}
             previousLabel="上月"
           />
@@ -788,7 +922,7 @@ export function StatsPage({
 
     <section className="card space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-base font-semibold">消费趋势</h2>
+        <h2 className="text-base font-semibold">{isIncome ? '收入趋势' : '消费趋势'}</h2>
         <div className="segmented grid-cols-3" role="group" aria-label="趋势图表视图">
           {([
             ['dailyLine', '按日折线'],
@@ -804,22 +938,22 @@ export function StatsPage({
 
       {monthChartView === 'dailyLine' && <TrendLineChart
         points={dailyPoints}
-        avgCents={stats.avgDailyExpenseCents}
+        avgCents={isIncome ? avgDailyIncomeCents : stats.avgDailyExpenseCents}
         avgLabel="日均"
-        ariaLabel={`${month}每日消费折线图`}
+        ariaLabel={`${month}每日${isIncome ? '收入' : '消费'}折线图`}
       />}
 
       {monthChartView === 'weeklyLine' && <TrendLineChart
         points={weeklyPoints}
         avgCents={weeklyAvg}
         avgLabel="周均"
-        ariaLabel="近8周消费折线图"
+        ariaLabel={`近8周${isIncome ? '收入' : '消费'}折线图`}
       />}
 
       {monthChartView === 'dailyBar' && (dailyPoints.some(d => d.valueCents > 0) ? <div className="flex h-40 gap-1 pt-5">
         {dailyPoints.map((item, index) =>
           <div key={item.key} className="group relative flex min-w-0 flex-1 flex-col justify-end" tabIndex={0}
-            aria-label={item.detailLabel + ' 支出 ' + money(item.valueCents)}>
+            aria-label={item.detailLabel + (isIncome ? ' 收入 ' : ' 支出 ') + money(item.valueCents)}>
             <span className="pointer-events-none absolute -top-5 z-10 hidden whitespace-nowrap rounded-lg border border-line bg-card px-2 py-1 text-xs shadow-card group-hover:block group-focus:block"
               style={index < dailyPoints.length / 2 ? { left: 0 } : { right: 0 }}>
               {item.detailLabel} {money(item.valueCents)}
@@ -833,16 +967,27 @@ export function StatsPage({
               {index % Math.max(1, Math.ceil(dailyPoints.length / 6)) === 0 || index === dailyPoints.length - 1 ? item.key.slice(-2) : ''}
             </small>
           </div>)}
-      </div> : <p className="text-muted">暂无消费记录</p>)}
+      </div> : <p className="text-muted">暂无{isIncome ? '收入' : '消费'}记录</p>)}
     </section>
 
-    <CategoryDonut title="支出构成" categories={stats.categories}
-      customCategories={customCategories} selected={selected} onSelect={toggleCategory}
-      onInspect={setDetailCategory} />
-    <PaymentBreakdownCard title="本月账户与银行卡支出" items={stats.payments ?? []}
-      onInspectPayment={onInspectPayment} />
-    <TopMerchantsCard title="高频商户" items={stats.topMerchants} />
-    <section className="card space-y-3">
+    <CategoryDonut
+      title={isIncome ? '收入来源构成' : '支出构成'}
+      totalLabel={isIncome ? '收入合计' : '分类合计'}
+      emptyText={isIncome ? '暂无收入记录' : '暂无正支出记录'}
+      categories={isIncome ? (stats.incomeCategories ?? []) : stats.categories}
+      customCategories={customCategories}
+      selected={selected}
+      onSelect={toggleCategory}
+      onInspect={setDetailCategory}
+    />
+    <PaymentBreakdownCard
+      title={isIncome ? '本月入账账户与银行卡' : '本月账户与银行卡支出'}
+      flowMode={flowMode}
+      items={stats.payments ?? []}
+      onInspectPayment={onInspectPayment}
+    />
+    {!isIncome && <TopMerchantsCard title="高频商户" items={stats.topMerchants} />}
+    {!isIncome && <section className="card space-y-3">
       <h2 className="text-base font-semibold">订阅续费雷达</h2>
       {!upcoming.length && <p className="text-muted">暂未检测到周期性订阅扣款</p>}
       <div className="ledger-divider">
@@ -860,9 +1005,10 @@ export function StatsPage({
           </div>
         </div>)}
       </div>
-    </section>
+    </section>}
     {detailCategory && <CategoryDetailSheet
       categoryId={detailCategory}
+      kind={flowMode}
       periodMode="month"
       periodValue={month}
       customCategories={customCategories}

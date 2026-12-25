@@ -10,6 +10,7 @@ import { resolveTransactionIcon } from '../utils/icons';
 
 export interface CategoryDetailSheetProps {
   categoryId: string;
+  kind?: 'expense' | 'income';
   periodMode: 'month' | 'year';
   periodValue: string;
   customCategories: readonly CustomCategory[];
@@ -36,6 +37,7 @@ function formatClock(iso: string): string {
 
 export function CategoryDetailSheet({
   categoryId,
+  kind = 'expense',
   periodMode,
   periodValue,
   customCategories,
@@ -46,6 +48,7 @@ export function CategoryDetailSheet({
   onClose,
   onToast,
 }: CategoryDetailSheetProps) {
+  const isIncome = kind === 'income';
   const cat = resolveCategory(categoryId, customCategories);
   const [items, setItems] = useState<TransactionDTO[]>([]);
   const [total, setTotal] = useState(0);
@@ -65,8 +68,9 @@ export function CategoryDetailSheet({
       const data = await listTransactions({
         ...(periodMode === 'month' ? { month: periodValue } : { year: periodValue }),
         category: categoryId,
-        spendingOnly: true,
-        excludeReimbursable: excludeReimbursable || undefined,
+        ...(isIncome
+          ? { type: 'income' as const }
+          : { spendingOnly: true, excludeReimbursable: excludeReimbursable || undefined }),
         limit: 200,
         offset,
       });
@@ -90,7 +94,7 @@ export function CategoryDetailSheet({
     setSubFilter('');
     void fetchPage(0, reqId);
     return () => { version.current++; };
-  }, [categoryId, periodMode, periodValue, excludeReimbursable, refreshKey, retry]);
+  }, [categoryId, isIncome, periodMode, periodValue, excludeReimbursable, refreshKey, retry]);
 
   const subcategories = useMemo(() => {
     const map = new Map<string, { label: string; cents: number; count: number }>();
@@ -139,7 +143,7 @@ export function CategoryDetailSheet({
     };
   }, [visibleItems]);
 
-  return <Sheet title={`${cat.icon} ${cat.name} · 支出明细`} busy={false} onClose={onClose}>
+  return <Sheet title={`${cat.icon} ${cat.name} · ${isIncome ? '收入明细' : '支出明细'}`} busy={false} onClose={onClose}>
     <div className="space-y-3 text-sm">
       <div className="inset-surface space-y-2.5 p-3">
         <div className="flex items-center justify-between gap-2">
@@ -147,25 +151,33 @@ export function CategoryDetailSheet({
             <div className="text-[11px] text-muted">
               {formatPeriodTitle(periodMode, periodValue)}
               {' · '}
-              {subFilter ? `「${subFilter}」净支出` : (excludeReimbursable ? '个人自付净支出' : '分类净支出')}
+              {subFilter
+                ? `「${subFilter}」${isIncome ? '收入' : '净支出'}`
+                : isIncome
+                  ? '分类总收入'
+                  : (excludeReimbursable ? '个人自付净支出' : '分类净支出')}
             </div>
-            <MoneyDisplay cents={statsSummary.netCents} className="mt-0.5 text-xl font-bold text-ink" />
+            <MoneyDisplay
+              cents={statsSummary.netCents}
+              prefix={isIncome ? '+' : ''}
+              className={'mt-0.5 text-xl font-bold ' + (isIncome ? 'text-[var(--positive)]' : 'text-ink')}
+            />
           </div>
-          <button type="button" aria-pressed={excludeReimbursable}
+          {!isIncome && <button type="button" aria-pressed={excludeReimbursable}
             onClick={() => onExcludeReimbursableChange(!excludeReimbursable)}
             className={'shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors ' +
               (excludeReimbursable
                 ? 'border-accent bg-accent text-white'
                 : 'border-line bg-card text-muted hover:border-accent hover:text-ink')}>
             {excludeReimbursable ? '已剔除可报销' : '剔除可报销'}
-          </button>
+          </button>}
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
           <span>
-            {statsSummary.expenseCount} 笔消费
-            {statsSummary.refundCount > 0 ? ` · 含 ${statsSummary.refundCount} 笔退款 −${money(statsSummary.refundCents)}` : ''}
-            {!excludeReimbursable && statsSummary.reimbursableCount > 0 ? ` · 含 ${statsSummary.reimbursableCount} 笔可报销` : ''}
+            {statsSummary.expenseCount} 笔{isIncome ? '收入' : '消费'}
+            {!isIncome && statsSummary.refundCount > 0 ? ` · 含 ${statsSummary.refundCount} 笔退款 −${money(statsSummary.refundCents)}` : ''}
+            {!isIncome && !excludeReimbursable && statsSummary.reimbursableCount > 0 ? ` · 含 ${statsSummary.reimbursableCount} 笔可报销` : ''}
           </span>
           <div className="inline-flex items-center gap-1 rounded-full border border-line bg-card p-0.5 text-[11px]">
             <button type="button" aria-pressed={sortBy === 'time'}
@@ -213,12 +225,15 @@ export function CategoryDetailSheet({
           </div>
         ) : visibleItems.length === 0 ? (
           <p className="py-10 text-center text-xs text-muted">
-            {excludeReimbursable ? '剔除可报销后，该项目暂无自付消费记录' : '该周期下暂无消费记录'}
+            {isIncome
+              ? '该周期下暂无收入记录'
+              : excludeReimbursable ? '剔除可报销后，该项目暂无自付消费记录' : '该周期下暂无消费记录'}
           </p>
         ) : (
           <div className="ledger-divider rounded-2xl border border-line bg-card">
             {visibleItems.map(tx => {
               const icon = resolveTransactionIcon(tx, cat.icon);
+              const isPositive = isIncome || tx.type === 'refund';
               const isRefund = tx.type === 'refund';
               const clock = formatClock(tx.occurredAt);
               const dayStr = periodMode === 'month' ? dateKey(tx.occurredAt).slice(5) : dateKey(tx.occurredAt);
@@ -249,8 +264,8 @@ export function CategoryDetailSheet({
                 <MoneyDisplay
                   cents={tx.amountCents}
                   currency={tx.currency}
-                  prefix={isRefund ? '+' : '−'}
-                  className={'shrink-0 text-sm font-semibold ' + (isRefund ? 'text-[var(--positive)]' : 'text-ink')}
+                  prefix={isPositive ? '+' : '−'}
+                  className={'shrink-0 text-sm font-semibold ' + (isPositive ? 'text-[var(--positive)]' : 'text-ink')}
                   decimalClassName="text-[0.76em] font-medium opacity-70"
                 />
               </>;

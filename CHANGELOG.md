@@ -16,7 +16,8 @@
   - **按银行卡 / 支付方式统计与穿透**：月报与年报新增支付方式分布卡片，月报点击任意支付方式可直接跳转明细页筛选对应流水；
   - **借还 / AA 往来独立追踪**：新增 `debt_records` 表与 `/api/debts` 接口，支持「借出 / 收到还款 / 借入 / 归还借款」按人核算净余额与分次还清，明细页新增「借还」视图（含一键「记还款 / 记归还」与待结算 AA 汇总），不扭曲日常消费收入报表；
   - **月末消费预测 + 大额异常提示**：月报新增按当前日均节奏估算的月末总支出与预算结余/超支预警，并自动列出本月单笔大额异常消费；
-  - **消费项目支出明细下钻**（[web/src/components/CategoryDetailSheet.tsx](web/src/components/CategoryDetailSheet.tsx)）：月报与年报点击任意消费分类可直接弹出该分类全部支出/退款明细，支持实时切换「剔除可报销」、按时间/金额排序、按子细项二次筛选以及点击单笔直接编辑；明细页在「仅看自付」模式下同步过滤可报销流水；Service Worker 升级至 `v9`。
+  - **消费项目支出明细下钻**（[web/src/components/CategoryDetailSheet.tsx](web/src/components/CategoryDetailSheet.tsx)）：月报与年报点击任意消费分类可直接弹出该分类全部支出/退款明细，支持实时切换「剔除可报销」、按时间/金额排序、按子细项二次筛选以及点击单笔直接编辑；明细页在「仅看自付」模式下同步过滤可报销流水；
+  - **财务报表「支出 / 收入」双视角切换**（[src/db/transactions.ts](src/db/transactions.ts)、[src/services/stats.ts](src/services/stats.ts)、[web/src/pages/StatsPage.tsx](web/src/pages/StatsPage.tsx)）：月报与年报均支持一键切换至「收入」视角，查看总收入、入账笔数、笔均、环比/同比、收入趋势图、收入来源构成（支持点击下钻查看收入明细）及入账账户分布；Service Worker 升级至 `v10`。
 
 ---
 

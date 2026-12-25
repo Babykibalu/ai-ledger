@@ -118,6 +118,7 @@ export interface MonthlyTotalItem {
   expenseCents: number;
   incomeCents: number;
   count: number;
+  incomeCount?: number;
 }
 
 export interface WeeklyTotalItem {
@@ -141,6 +142,7 @@ export interface PaymentBreakdownItem {
   expenseCents: number;
   incomeCents: number;
   count: number;
+  incomeCount?: number;
 }
 
 export interface LargeExpenseItem {
@@ -257,12 +259,14 @@ export interface StatsResponse {
   incomeCents: number;
   balanceCents: number;
   expenseCount: number;
+  incomeCount?: number;
   avgDailyExpenseCents: number;
   avgPerTxCents: number;
   elapsedDays: number;
   budgetCents: number;
   budgetUsedRatio: number;
   prevMonthExpenseCents: number;
+  prevMonthIncomeCents?: number;
   thisWeekExpenseCents: number;
   prevWeekExpenseCents: number;
   thisWeekLabel: string;
@@ -279,6 +283,7 @@ export interface StatsResponse {
   excludeReimbursable?: boolean;
   debtSummary: DebtPoolSummary;
   categories: CategoryBreakdownItem[];
+  incomeCategories?: CategoryBreakdownItem[];
   payments: PaymentBreakdownItem[];
   daily: DailyTotalItem[];
   topMerchants: TopMerchantItem[];
@@ -293,6 +298,7 @@ export interface YearlyStatsResponse {
   incomeCents: number;
   balanceCents: number;
   expenseCount: number;
+  incomeCount?: number;
   avgMonthlyExpenseCents: number;
   avgDailyExpenseCents: number;
   avgPerTxCents: number;
@@ -301,6 +307,7 @@ export interface YearlyStatsResponse {
   budgetCents: number;
   budgetUsedRatio: number;
   prevYearExpenseCents: number;
+  prevYearIncomeCents?: number;
   aaPendingCents: number;
   reimbursePendingCents: number;
   reimbursePendingCount: number;
@@ -311,6 +318,7 @@ export interface YearlyStatsResponse {
   excludeReimbursable?: boolean;
   debtSummary: DebtPoolSummary;
   categories: CategoryBreakdownItem[];
+  incomeCategories?: CategoryBreakdownItem[];
   payments: PaymentBreakdownItem[];
   monthly: MonthlyTotalItem[];
   topMerchants: TopMerchantItem[];
