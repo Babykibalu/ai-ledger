@@ -1,9 +1,9 @@
 import type {
   ApiError, AppSettings, AssistantChatRequest, AssistantChatResponse, AuthStatusResponse,
-  CreateTransactionInput, IngestItemResult, IngestRequest, IngestResponse,
+  CreateReimbursePayoutInput, CreateTransactionInput, IngestItemResult, IngestRequest, IngestResponse,
   ListTransactionsQuery, ListTransactionsResponse, LoginRequest, LoginResponse,
-  MerchantRuleDTO, StatsResponse, SubscriptionAlert, TransactionDTO,
-  UpdateSettingsInput, UpdateTransactionInput, YearlyStatsResponse,
+  MerchantRuleDTO, ReimbursePayoutDTO, ReimburseSummaryResponse, StatsResponse, SubscriptionAlert,
+  TransactionDTO, UpdateReimbursePayoutInput, UpdateSettingsInput, UpdateTransactionInput, YearlyStatsResponse,
 } from '@shared/types';
 
 const TOKEN_KEY = 'ai_ledger_token';
@@ -160,6 +160,13 @@ export const deleteTransaction = (id: string) =>
 export const getStats = (month: string) => request<StatsResponse>('/stats' + monthQuery(month));
 export const getYearlyStats = (year: string) => request<YearlyStatsResponse>('/stats/year' + yearQuery(year));
 export const getSubscriptions = () => request<{ items: SubscriptionAlert[] }>('/subscriptions');
+export const getReimburseSummary = () => request<ReimburseSummaryResponse>('/reimbursements');
+export const createReimbursePayout = (input: CreateReimbursePayoutInput) =>
+  request<ReimbursePayoutDTO>('/reimbursements/payouts', 'POST', input);
+export const updateReimbursePayout = (id: string, input: UpdateReimbursePayoutInput) =>
+  request<ReimbursePayoutDTO>('/reimbursements/payouts/' + encodeURIComponent(id), 'PATCH', input);
+export const deleteReimbursePayout = (id: string) =>
+  request<{ ok: true }>('/reimbursements/payouts/' + encodeURIComponent(id), 'DELETE');
 export const listRules = () => request<{ items: MerchantRuleDTO[] }>('/rules');
 export const deleteRule = (id: number) => request<{ ok: true }>('/rules/' + id, 'DELETE');
 export const getSettings = (timeoutMs = 6500) =>

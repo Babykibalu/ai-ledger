@@ -14,8 +14,10 @@ import {
 } from '../src/middleware/auth';
 import { detectSubscriptions } from '../src/services/subscriptions';
 import { finalizeItems } from '../src/ai/router';
+import { formatReimbursePoolText } from '../src/ai/prompts';
 import app from '../src/index';
 import type { Env } from '../src/env';
+import type { StatsResponse } from '../shared/types';
 
 const BASE_CTX: Omit<ParseContext, 'text' | 'source'> = {
   capturedAt: '2026-12-17T16:30:00+08:00',
@@ -205,6 +207,67 @@ it('正确区分可报销支出与报销到账收入', async () => {
   });
   expect(incomeItems[0]!.type).toBe('income');
   expect(incomeItems[0]!.isReimbursable).toBe(false);
+});
+
+it('报销池总账文案正确区分尚待报销、已结平与多报盈余', async () => {
+  const baseStats = {
+    month: '2026-12',
+    expenseCents: 100000,
+    incomeCents: 200000,
+    balanceCents: 100000,
+    expenseCount: 10,
+    avgDailyExpenseCents: 5000,
+    avgPerTxCents: 10000,
+    elapsedDays: 20,
+    budgetCents: 300000,
+    budgetUsedRatio: 0.33,
+    prevMonthExpenseCents: 80000,
+    thisWeekExpenseCents: 20000,
+    prevWeekExpenseCents: 25000,
+    thisWeekLabel: '12/21–12/27',
+    prevWeekLabel: '12/14–12/20',
+    weekly: [],
+    needsReviewCount: 0,
+    aaPendingCents: 0,
+    reimbursePendingCents: 130000,
+    reimbursePendingCount: 5,
+    reimbursePool: {
+      expenseCents: 250000,
+      expenseCount: 5,
+      payoutCents: 120000,
+      payoutCount: 1,
+      balanceCents: 130000,
+    },
+    categories: [],
+    daily: [],
+    topMerchants: [],
+    subscriptions: [],
+  } satisfies StatsResponse;
+
+  expect(formatReimbursePoolText(baseStats)).toContain('尚待报销 ¥1300.00');
+
+  const surplusStats: StatsResponse = {
+    ...baseStats,
+    reimbursePendingCents: 0,
+    reimbursePool: {
+      expenseCents: 80000,
+      expenseCount: 3,
+      payoutCents: 100000,
+      payoutCount: 1,
+      balanceCents: -20000,
+    },
+  };
+  expect(formatReimbursePoolText(surplusStats)).toContain('多报盈余 +¥200.00');
+
+  const reply = await new FallbackProvider().chatAssistant({
+    message: '我现在报销情况怎么样？',
+    month: '2026-12',
+    history: [],
+    stats: surplusStats,
+    recent: [],
+    customCategories: [],
+  });
+  expect(reply).toContain('多报盈余 +¥200.00');
 });
 
 it('识别年付并排除过期记录与退款', () => {

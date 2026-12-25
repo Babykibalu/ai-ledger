@@ -3,6 +3,7 @@ import { ChevronLeft, ChevronRight, Download } from 'lucide-react';
 import type {
   CategoryBreakdownItem,
   CustomCategory,
+  ReimbursePoolSummary,
   StatsResponse,
   SubscriptionAlert,
   TopMerchantItem,
@@ -166,6 +167,27 @@ function CategoryDonut({
         </div>
       </button>)}
     </div>
+  </section>;
+}
+
+function ReimbursePoolCard({ pool }: { pool?: ReimbursePoolSummary }) {
+  if (!pool || (pool.expenseCount === 0 && pool.payoutCount === 0)) return null;
+  const isPending = pool.balanceCents > 0;
+  const isSurplus = pool.balanceCents < 0;
+  return <section className={'card flex items-center justify-between gap-3 !py-3 ' +
+    (isPending ? 'border-amber-500/35 bg-amber-500/8' : 'border-[var(--positive)]/30 bg-[var(--positive-soft)]')}
+    aria-label="报销池总账状态">
+    <div className="min-w-0 space-y-0.5">
+      <div className="text-xs font-semibold text-ink">
+        报销池总账（{isPending ? '尚待报销' : isSurplus ? '多报盈余' : '已结平'}）
+      </div>
+      <div className="text-[11px] text-muted">
+        累计垫付 {money(pool.expenseCents)} · 已到账 {money(pool.payoutCents)}（不计入月/年收支）
+      </div>
+    </div>
+    <b className={'num-inline shrink-0 text-sm font-bold ' + (isPending ? 'text-amber-700 dark:text-amber-300' : 'text-[var(--positive)]')}>
+      {isSurplus ? `+${money(-pool.balanceCents)}` : money(Math.max(0, pool.balanceCents))}
+    </b>
   </section>;
 }
 
@@ -359,6 +381,8 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
         </div>
       </section>
 
+      <ReimbursePoolCard pool={yearly.reimbursePool} />
+
       {yearly.aaPendingCents > 0 && <div className="card flex items-center justify-between !py-3">
         <span className="text-xs text-muted">AA 待结金额</span>
         <b className="num-inline text-sm font-semibold">{money(yearly.aaPendingCents)}</b>
@@ -505,6 +529,8 @@ export function StatsPage({ month, onMonthChange, customCategories, refreshKey, 
         </div>
       </div>
     </section>
+
+    <ReimbursePoolCard pool={stats.reimbursePool} />
 
     {stats.aaPendingCents > 0 && <div className="card flex items-center justify-between !py-3">
       <span className="text-xs text-muted">AA 待结金额</span>

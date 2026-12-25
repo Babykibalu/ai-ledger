@@ -136,6 +136,47 @@ export interface TopMerchantItem {
   count: number;
 }
 
+/** 报销到账记录（独立报销池，不计入月/年收支） */
+export interface ReimbursePayoutDTO {
+  id: string;
+  amountCents: number;
+  currency: string;
+  receivedAt: string;
+  payment: string;
+  remark: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateReimbursePayoutInput {
+  amountCents: number;
+  currency?: string;
+  receivedAt?: string;
+  payment?: string;
+  remark?: string;
+}
+
+export type UpdateReimbursePayoutInput = Partial<CreateReimbursePayoutInput>;
+
+/** 报销池总账汇总 */
+export interface ReimbursePoolSummary {
+  /** 累计可报销垫付（分） */
+  expenseCents: number;
+  /** 累计可报销笔数 */
+  expenseCount: number;
+  /** 累计已报销到账（分） */
+  payoutCents: number;
+  /** 累计到账笔数 */
+  payoutCount: number;
+  /** 差额 = expenseCents - payoutCents：>0 尚待报销，0 已结平，<0 多报盈余 */
+  balanceCents: number;
+}
+
+/** GET /api/reimbursements */
+export interface ReimburseSummaryResponse extends ReimbursePoolSummary {
+  payouts: ReimbursePayoutDTO[];
+}
+
 /** GET /api/stats?month=YYYY-MM */
 export interface StatsResponse {
   month: string;
@@ -158,6 +199,7 @@ export interface StatsResponse {
   aaPendingCents: number;
   reimbursePendingCents: number;
   reimbursePendingCount: number;
+  reimbursePool: ReimbursePoolSummary;
   categories: CategoryBreakdownItem[];
   daily: DailyTotalItem[];
   topMerchants: TopMerchantItem[];
@@ -182,6 +224,7 @@ export interface YearlyStatsResponse {
   aaPendingCents: number;
   reimbursePendingCents: number;
   reimbursePendingCount: number;
+  reimbursePool: ReimbursePoolSummary;
   categories: CategoryBreakdownItem[];
   monthly: MonthlyTotalItem[];
   topMerchants: TopMerchantItem[];

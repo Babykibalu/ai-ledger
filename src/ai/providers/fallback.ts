@@ -10,7 +10,7 @@ import type { TransactionType } from '../../../shared/types';
 import { guessCategory } from '../classify';
 import type { AIProvider, ChatContext, ParseContext, ParsedTransaction } from '../interface';
 import { MAX_AMOUNT_CENTS } from '../normalize';
-import { categoryName } from '../prompts';
+import { categoryName, formatReimbursePoolText } from '../prompts';
 import { addDaysIso } from '../../utils/time';
 import { cleanMerchantName, parseDateTime } from '../sanitize';
 
@@ -432,7 +432,7 @@ export function localChatReply(ctx: ChatContext): string {
   }
   if (/审核|确认|待处理/.test(q)) parts.push(`目前有 ${s.needsReviewCount} 笔账单待审核确认。`);
   if (/aa|AA|垫付|待收/.test(q)) parts.push(`本月 AA 待收 ${y(s.aaPendingCents)}。`);
-  if (/报销/.test(q)) parts.push(`本月待报销 ${y(s.reimbursePendingCents)}（${s.reimbursePendingCount} 笔）。`);
+  if (/报销/.test(q)) parts.push(`${formatReimbursePoolText(s)}。`);
 
   if (!parts.length) {
     parts.push(`${s.month} 支出 ${y(s.expenseCents)}，收入 ${y(s.incomeCents)}，结余 ${y(s.balanceCents)}。`);

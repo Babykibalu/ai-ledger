@@ -136,6 +136,19 @@ function yuan(cents: number): string {
   return `¥${(cents / 100).toFixed(2)}`;
 }
 
+export function formatReimbursePoolText(stats: StatsResponse): string {
+  const pool = stats.reimbursePool;
+  if (!pool) {
+    return `待报销 ${yuan(stats.reimbursePendingCents)}（${stats.reimbursePendingCount}笔）`;
+  }
+  const status = pool.balanceCents > 0
+    ? `尚待报销 ${yuan(pool.balanceCents)}`
+    : pool.balanceCents < 0
+      ? `多报盈余 +${yuan(-pool.balanceCents)}（已收回高于已记垫付）`
+      : '已结平';
+  return `报销池（独立总账）：累计垫付 ${yuan(pool.expenseCents)}（${pool.expenseCount}笔），累计到账 ${yuan(pool.payoutCents)}（${pool.payoutCount}笔），当前${status}`;
+}
+
 export function buildChatSystemPrompt(): string {
   return `你是用户的私人记账助理「小账」。根据提供的账本数据，用简洁、友好的中文回答用户关于消费、预算、分类、订阅、省钱建议等问题。
 要求：
@@ -149,7 +162,7 @@ export function buildChatContextText(stats: StatsResponse, recent: TransactionDT
   lines.push(`【${stats.month} 月度汇总】`);
   lines.push(`支出 ${yuan(stats.expenseCents)}，收入 ${yuan(stats.incomeCents)}，结余 ${yuan(stats.balanceCents)}`);
   lines.push(`预算 ${yuan(stats.budgetCents)}，已用 ${(stats.budgetUsedRatio * 100).toFixed(1)}%；上月支出 ${yuan(stats.prevMonthExpenseCents)}`);
-  lines.push(`待审核 ${stats.needsReviewCount} 笔；AA 待收 ${yuan(stats.aaPendingCents)}；待报销 ${yuan(stats.reimbursePendingCents)}（${stats.reimbursePendingCount}笔）`);
+  lines.push(`待审核 ${stats.needsReviewCount} 笔；AA 待收 ${yuan(stats.aaPendingCents)}；${formatReimbursePoolText(stats)}`);
   if (stats.categories.length) {
     lines.push('分类支出：' + stats.categories.map((c) => `${categoryName(c.category, custom)} ${yuan(c.amountCents)}(${c.count}笔)`).join('；'));
   }
@@ -163,7 +176,7 @@ export function buildChatContextText(stats: StatsResponse, recent: TransactionDT
   lines.push(`【最近 ${recent.length} 笔流水】`);
   for (const t of recent) {
     lines.push(
-      `${t.occurredAt.slice(5, 16).replace('T', ' ')} ${TYPE_NAMES[t.type] ?? t.type} ${yuan(t.amountCents)} ${categoryName(t.category, custom)}/${t.subcategory} ${t.merchant}${t.isAA ? ' [AA]' : ''}${t.isReimbursable ? (t.reimburseSettled ? ' [已报销]' : ' [待报销]') : ''}`,
+      `${t.occurredAt.slice(5, 16).replace('T', ' ')} ${TYPE_NAMES[t.type] ?? t.type} ${yuan(t.amountCents)} ${categoryName(t.category, custom)}/${t.subcategory} ${t.merchant}${t.isAA ? ' [AA]' : ''}${t.isReimbursable ? ' [可报销]' : ''}`,
     );
   }
   return lines.join('\n');

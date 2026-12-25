@@ -1,15 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, ChevronLeft, ChevronRight, ReceiptText, Search, Sparkles, X } from 'lucide-react';
-import type { CreateTransactionInput, CustomCategory, StatsResponse, TransactionDTO, TransactionType } from '@shared/types';
+import { ChevronLeft, ChevronRight, Plus, ReceiptText, Search, Sparkles, Wallet, X } from 'lucide-react';
+import type {
+  CreateTransactionInput, CustomCategory, ReimbursePayoutDTO, ReimburseSummaryResponse,
+  StatsResponse, TransactionDTO, TransactionType,
+} from '@shared/types';
 import { resolveCategory } from '@shared/categories';
-import { getStats, listTransactions, updateTransaction } from '../api/client';
+import { getReimburseSummary, getStats, listTransactions, updateTransaction } from '../api/client';
 import { BudgetRing } from '../components/BudgetRing';
 import { MoneyDisplay } from '../components/MoneyDisplay';
-import { addMonths, formatMoney as money, groupByDate } from '../utils/format';
+import { ReimbursePayoutSheet } from '../components/ReimbursePayoutSheet';
+import { addMonths, dateKey, formatMoney as money, groupByDate } from '../utils/format';
 import { resolveTransactionIcon } from '../utils/icons';
 
 type OfflineQueueItem = CreateTransactionInput & { id: string };
 type LedgerFilter = TransactionType | '' | 'reimbursable';
+type ReimburseSubTab = 'expenses' | 'payouts';
 
 export interface LedgerPageProps {
   month: string;
@@ -29,7 +34,7 @@ export interface LedgerPageProps {
 
 const filterOptions: Array<{ key: LedgerFilter; label: string }> = [
   { key: '', label: '全部' },
-  { key: 'reimbursable', label: '待报销' },
+  { key: 'reimbursable', label: '报销' },
   { key: 'expense', label: '支出' },
   { key: 'income', label: '收入' },
   { key: 'refund', label: '退款' },
@@ -53,7 +58,12 @@ export function LedgerPage(props: LedgerPageProps) {
   const pending = typeof offlineQueue === 'number' ? offlineQueue : offlineQueue.length;
   const [stats, setStats] = useState<StatsResponse>();
   const [reviews, setReviews] = useState<TransactionDTO[]>([]);
-  const [reimburseSummary, setReimburseSummary] = useState<{ count: number; cents: number }>({ count: 0, cents: 0 });
+  const [reimbursePool, setReimbursePool] = useState<ReimburseSummaryResponse>({
+    expenseCents: 0, expenseCount: 0, payoutCents: 0, payoutCount: 0, balanceCents: 0, payouts: [],
+  });
+  const [reimburseTab, setReimburseTab] = useState<ReimburseSubTab>('expenses');
+  const [payoutSheetOpen, setPayoutSheetOpen] = useState(false);
+  const [editingPayout, setEditingPayout] = useState<ReimbursePayoutDTO>();
   const [saving, setSaving] = useState('');
   const [q, setQ] = useState('');
   const [type, setType] = useState<LedgerFilter>('');
@@ -73,10 +83,8 @@ export function LedgerPage(props: LedgerPageProps) {
     listTransactions({ needsReview: true, limit: 20 }).then(data => {
       if (active) setReviews(data.items);
     }).catch(() => { if (active) toast.current('待审核流水加载失败'); });
-    listTransactions({ reimbursable: 'pending', limit: 200 }).then(data => {
-      if (!active) return;
-      const cents = data.items.reduce((sum, tx) => sum + tx.amountCents, 0);
-      setReimburseSummary({ count: data.total, cents });
+    getReimburseSummary().then(data => {
+      if (active) setReimbursePool(data);
     }).catch(() => {});
     return () => { active = false; };
   }, [month, refreshKey, isOnline, retry]);
@@ -87,7 +95,7 @@ export function LedgerPage(props: LedgerPageProps) {
     setFailed(false);
     try {
       const data = type === 'reimbursable'
-        ? await listTransactions({ reimbursable: 'pending', q: q.trim() || undefined, limit: 100, offset })
+        ? await listTransactions({ reimbursable: 'all', q: q.trim() || undefined, limit: 100, offset })
         : await listTransactions({ month, type: type || undefined, q: q.trim() || undefined, limit: 30, offset });
       if (request !== version.current) return;
       setItems(old => offset ? old.concat(data.items) : data.items);
@@ -129,26 +137,6 @@ export function LedgerPage(props: LedgerPageProps) {
     }
   }
 
-  async function settleReimburse(tx: TransactionDTO) {
-    setSaving(tx.id);
-    try {
-      await updateTransaction(tx.id, { reimburseSettled: true });
-      setItems(old => type === 'reimbursable'
-        ? old.filter(item => item.id !== tx.id)
-        : old.map(item => item.id === tx.id ? { ...item, reimburseSettled: true } : item));
-      setReimburseSummary(old => ({
-        count: Math.max(0, old.count - 1),
-        cents: Math.max(0, old.cents - tx.amountCents),
-      }));
-      props.onDataChanged();
-      onToast(`已标记「${tx.merchant || '该笔支出'}」为已报销`);
-    } catch {
-      onToast('标记失败，请检查网络后重试');
-    } finally {
-      setSaving('');
-    }
-  }
-
   const summary = stats?.month === month ? stats : undefined;
   const expense = summary?.expenseCents ?? 0;
   const show = (value: number) => summary ? money(value) : '—';
@@ -178,11 +166,8 @@ export function LedgerPage(props: LedgerPageProps) {
             <strong className="truncate text-[15px] font-medium text-ink">
               {tx.merchant || tx.remark || cat.name}
             </strong>
-            {tx.isReimbursable && <span className={'shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-semibold ' +
-              (tx.reimburseSettled
-                ? 'bg-[var(--positive-soft)] text-[var(--positive)]'
-                : 'bg-amber-500/15 text-amber-600 dark:text-amber-300')}>
-              {tx.reimburseSettled ? '已报销' : '待报销'}
+            {tx.isReimbursable && <span className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600 dark:text-amber-300">
+              可报销
             </span>}
             {tx.isAA && <span className="shrink-0 rounded-md bg-[var(--accent-soft)] px-1.5 py-0.5 text-[10px] font-semibold text-accent">
               {tx.aaSettled ? 'AA 已结' : 'AA 待收'}
@@ -201,13 +186,6 @@ export function LedgerPage(props: LedgerPageProps) {
           {clock && <small className="block text-[11px] text-muted">{clock}</small>}
         </span>
       </button>
-      {type === 'reimbursable' && tx.isReimbursable && !tx.reimburseSettled && <button type="button"
-        disabled={!isOnline || saving === tx.id}
-        onClick={() => void settleReimburse(tx)}
-        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--positive)]/35 bg-[var(--positive-soft)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--positive)] transition-opacity hover:opacity-90">
-        <CheckCircle2 size={12} aria-hidden="true" />
-        <span>{saving === tx.id ? '处理中' : '已报销'}</span>
-      </button>}
     </div>;
   }
 
@@ -267,7 +245,7 @@ export function LedgerPage(props: LedgerPageProps) {
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <strong className="truncate text-sm font-medium">{item.merchant || cat.name}</strong>
-                {item.isReimbursable && <span className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600">待报销</span>}
+                {item.isReimbursable && <span className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-600">可报销</span>}
                 <span className="shrink-0 rounded-md bg-[var(--card-soft)] px-1.5 py-0.5 text-[10px] text-muted">待同步</span>
               </div>
               <p className="truncate text-xs text-muted">
@@ -360,39 +338,144 @@ export function LedgerPage(props: LedgerPageProps) {
       <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5" role="group" aria-label="按流水类型筛选">
         {filterOptions.map(({ key, label }) => {
           const active = type === key;
-          const badge = key === 'reimbursable' && reimburseSummary.count > 0 ? reimburseSummary.count : 0;
+          const isReimb = key === 'reimbursable';
+          const hasReimbPending = isReimb && reimbursePool.balanceCents > 0;
+          const hasReimbSurplus = isReimb && reimbursePool.balanceCents < 0;
+          const badgeText = hasReimbPending ? '待报' : hasReimbSurplus ? '盈余' : '';
           return <button key={key} type="button" aria-pressed={active} onClick={() => setType(key)}
             className={'inline-flex shrink-0 items-center gap-1 rounded-full border px-3.5 py-1.5 text-xs font-medium transition-colors ' +
               (active
                 ? 'border-accent bg-accent text-white'
-                : key === 'reimbursable' && badge > 0
+                : hasReimbPending
                   ? 'border-amber-500/45 bg-amber-500/10 text-ink hover:border-amber-500'
-                  : 'border-line bg-card text-muted hover:border-[var(--border-strong)] hover:text-ink')}>
+                  : hasReimbSurplus
+                    ? 'border-[var(--positive)]/40 bg-[var(--positive-soft)] text-ink'
+                    : 'border-line bg-card text-muted hover:border-[var(--border-strong)] hover:text-ink')}>
             <span>{label}</span>
-            {badge > 0 && <span className={'rounded-full px-1.5 text-[10px] font-semibold ' +
-              (active ? 'bg-white/20 text-white' : 'bg-amber-500/20 text-amber-700 dark:text-amber-300')}>
-              {badge}
+            {badgeText && <span className={'rounded-full px-1.5 text-[10px] font-semibold ' +
+              (active
+                ? 'bg-white/20 text-white'
+                : hasReimbPending
+                  ? 'bg-amber-500/20 text-amber-700 dark:text-amber-300'
+                  : 'bg-[var(--positive)]/15 text-[var(--positive)]')}>
+              {badgeText}
             </span>}
           </button>;
         })}
       </div>
 
-      {type === 'reimbursable' && <section className="card flex items-center justify-between gap-3 border-amber-500/35 bg-amber-500/8 !py-3.5" aria-label="待报销汇总">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <span className="grid size-9 shrink-0 place-items-center rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-300" aria-hidden="true">
-            <ReceiptText size={17} />
-          </span>
-          <div className="min-w-0">
-            <div className="text-xs font-semibold text-ink">全部待报销（跨月汇总）</div>
+      {type === 'reimbursable' && (() => {
+        const { expenseCents, expenseCount, payoutCents, payoutCount, balanceCents } = reimbursePool;
+        const isPending = balanceCents > 0;
+        const isSurplus = balanceCents < 0;
+        return <div className="space-y-2.5">
+          <section className={'card space-y-3 !py-3.5 ' +
+            (isPending
+              ? 'border-amber-500/35 bg-amber-500/8'
+              : 'border-[var(--positive)]/35 bg-[var(--positive-soft)]')}
+            aria-label="报销池总账">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span className={'grid size-9 shrink-0 place-items-center rounded-2xl ' +
+                  (isPending
+                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-300'
+                    : 'bg-[var(--positive)]/15 text-[var(--positive)]')} aria-hidden="true">
+                  <ReceiptText size={17} />
+                </span>
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-ink">
+                    {isPending ? '尚待报销余额' : isSurplus ? '多报盈余（含补贴/漏记）' : '报销池已结平'}
+                  </div>
+                  <MoneyDisplay
+                    cents={Math.abs(balanceCents)}
+                    prefix={isSurplus ? '+' : ''}
+                    className={'mt-0.5 text-xl font-bold ' + (isPending ? 'text-ink' : 'text-[var(--positive)]')}
+                  />
+                </div>
+              </div>
+              <button type="button" disabled={!isOnline}
+                onClick={() => { setEditingPayout(undefined); setPayoutSheetOpen(true); }}
+                className="btn-primary inline-flex shrink-0 items-center gap-1 !rounded-full !px-3.5 !py-2 text-xs font-semibold">
+                <Plus size={14} aria-hidden="true" />
+                <span>登记到账</span>
+              </button>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2 border-t border-line/70 pt-2.5 text-xs">
+              <div className="rounded-xl bg-card/75 px-3 py-2">
+                <div className="text-[11px] text-muted">累计垫付（{expenseCount} 笔）</div>
+                <b className="num-inline mt-0.5 block text-sm font-semibold text-ink">{money(expenseCents)}</b>
+              </div>
+              <div className="rounded-xl bg-card/75 px-3 py-2">
+                <div className="text-[11px] text-muted">累计到账（{payoutCount} 笔）</div>
+                <b className="num-inline mt-0.5 block text-sm font-semibold text-[var(--positive)]">{money(payoutCents)}</b>
+              </div>
+            </div>
+
             <p className="text-[11px] text-muted">
-              共 {reimburseSummary.count} 笔 · 报销到账后点右侧「已报销」核销
+              独立报销池总账核算：累计垫付 − 累计到账，不计入月/年收入，也不冲减消费。
             </p>
+          </section>
+
+          <div className="segmented grid-cols-2" role="tablist" aria-label="报销池明细切换">
+            <button type="button" role="tab" aria-selected={reimburseTab === 'expenses'}
+              className="segmented-item !py-1.5 text-xs" onClick={() => setReimburseTab('expenses')}>
+              垫付消费（{expenseCount}）
+            </button>
+            <button type="button" role="tab" aria-selected={reimburseTab === 'payouts'}
+              className="segmented-item !py-1.5 text-xs" onClick={() => setReimburseTab('payouts')}>
+              到账记录（{payoutCount}）
+            </button>
           </div>
-        </div>
-        <MoneyDisplay cents={reimburseSummary.cents} className="shrink-0 text-lg font-bold text-ink" />
-      </section>}
+        </div>;
+      })()}
     </div>
 
+    {type === 'reimbursable' && reimburseTab === 'payouts' ? (() => {
+      const keyword = q.trim().toLowerCase();
+      const filteredPayouts = keyword
+        ? reimbursePool.payouts.filter(p =>
+            p.remark.toLowerCase().includes(keyword) ||
+            p.payment.toLowerCase().includes(keyword) ||
+            p.receivedAt.includes(keyword))
+        : reimbursePool.payouts;
+      if (!filteredPayouts.length) {
+        return <div className="card space-y-3 py-8 text-center">
+          <p className="text-muted">
+            {!isOnline ? '当前处于离线状态，联网后可查看报销到账记录'
+              : keyword ? '没有找到符合条件的到账记录' : '还没有登记过报销到账'}
+          </p>
+          {isOnline && !keyword && <button type="button" className="btn-primary"
+            onClick={() => { setEditingPayout(undefined); setPayoutSheetOpen(true); }}>
+            登记第一笔报销到账
+          </button>}
+        </div>;
+      }
+      return <section className="card ledger-divider !p-0 overflow-hidden" aria-label="报销到账记录">
+        {filteredPayouts.map(payout => <button key={payout.id} type="button"
+          onClick={() => { setEditingPayout(payout); setPayoutSheetOpen(true); }}
+          className="flex w-full items-center gap-3 px-4 py-3 text-left transition-colors hover:bg-[var(--card-soft)]/70">
+          <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-[var(--positive-soft)] text-[var(--positive)]" aria-hidden="true">
+            <Wallet size={18} />
+          </span>
+          <span className="min-w-0 flex-1 space-y-0.5">
+            <strong className="block truncate text-[15px] font-medium text-ink">
+              {payout.remark || '统一报销到账'}
+            </strong>
+            <span className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
+              <span>{dateKey(payout.receivedAt)}</span>
+              {payout.payment && <span className="rounded-md bg-[var(--card-soft)] px-1.5 py-0.5 text-[11px]">{payout.payment}</span>}
+            </span>
+          </span>
+          <span className="shrink-0 text-right">
+            <MoneyDisplay cents={payout.amountCents} currency={payout.currency} prefix="+"
+              className="text-[15px] font-semibold text-[var(--positive)]"
+              decimalClassName="text-[0.76em] font-medium opacity-70" />
+            {formatClock(payout.receivedAt) && <small className="block text-[11px] text-muted">{formatClock(payout.receivedAt)}</small>}
+          </span>
+        </button>)}
+      </section>;
+    })() : <>
     <div className="space-y-4">
       {groupByDate(items).map(group => {
         const dayExpense = group.items.reduce((sum, tx) =>
@@ -434,6 +517,15 @@ export function LedgerPage(props: LedgerPageProps) {
           记下第一笔
         </button>}
       </div>}
+    </>}
+
+    {payoutSheetOpen && <ReimbursePayoutSheet
+      payout={editingPayout}
+      pendingBalanceCents={reimbursePool.balanceCents}
+      onClose={() => { setPayoutSheetOpen(false); setEditingPayout(undefined); }}
+      onChanged={() => { setRetry(n => n + 1); props.onDataChanged(); }}
+      onToast={onToast}
+    />}
   </div>;
 }
 

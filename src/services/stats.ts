@@ -15,6 +15,7 @@ import {
   yearAggregates,
   yearExpenseCents,
 } from '../db/transactions';
+import { getReimbursePoolSummary } from '../db/reimbursements';
 import { getSettings } from '../db/settings';
 import {
   DAY_MS,
@@ -41,12 +42,13 @@ export async function computeStats(
   const weekWindows = recentWeekRanges(8, now);
   const weekSpanStart = weekWindows[0]!.start;
   const weekSpanEnd = weekWindows[weekWindows.length - 1]!.end;
-  const [agg, prev, review, subs, weekDays] = await Promise.all([
+  const [agg, prev, review, subs, weekDays, reimbursePool] = await Promise.all([
     monthAggregates(db, month),
     monthExpenseCents(db, shiftMonth(month, -1)),
     needsReviewCount(db),
     computeSubscriptions(db, now),
     dailyInRange(db, weekSpanStart, weekSpanEnd),
+    getReimbursePoolSummary(db),
   ]);
   const weekly: WeeklyTotalItem[] = weekWindows.map((w) => {
     let expenseCents = 0;
@@ -84,8 +86,9 @@ export async function computeStats(
     weekly,
     needsReviewCount: review,
     aaPendingCents: agg.aaPendingCents,
-    reimbursePendingCents: agg.reimbursePendingCents,
-    reimbursePendingCount: agg.reimbursePendingCount,
+    reimbursePendingCents: Math.max(0, reimbursePool.balanceCents),
+    reimbursePendingCount: reimbursePool.expenseCount,
+    reimbursePool,
     categories: agg.categories,
     daily: agg.daily,
     topMerchants: agg.topMerchants,
@@ -101,9 +104,10 @@ export async function computeYearlyStats(
 ): Promise<YearlyStatsResponse> {
   const s = settings ?? (await getSettings(db));
   const prevYear = String(Number(year) - 1).padStart(4, '0');
-  const [agg, prev] = await Promise.all([
+  const [agg, prev, reimbursePool] = await Promise.all([
     yearAggregates(db, year),
     yearExpenseCents(db, prevYear),
+    getReimbursePoolSummary(db),
   ]);
   const byMonth = new Map(agg.monthly.map((m) => [m.month, m]));
   const monthly: MonthlyTotalItem[] = Array.from({ length: 12 }, (_, idx) => {
@@ -128,8 +132,9 @@ export async function computeYearlyStats(
     budgetUsedRatio: budgetCents > 0 ? Math.round((agg.expenseCents / budgetCents) * 10000) / 10000 : 0,
     prevYearExpenseCents: prev,
     aaPendingCents: agg.aaPendingCents,
-    reimbursePendingCents: agg.reimbursePendingCents,
-    reimbursePendingCount: agg.reimbursePendingCount,
+    reimbursePendingCents: Math.max(0, reimbursePool.balanceCents),
+    reimbursePendingCount: reimbursePool.expenseCount,
+    reimbursePool,
     categories: agg.categories,
     monthly,
     topMerchants: agg.topMerchants,
