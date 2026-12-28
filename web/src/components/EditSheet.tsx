@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type TouchEvent } from 'react';
 import { ArrowLeft, CreditCard, RotateCcw, X } from 'lucide-react';
 import { getCategoriesForType, getDefaultCategoryForType, getSubcategories, resolveCategory } from '@shared/categories';
 import type { CreateTransactionInput, CustomCategory, TransactionDTO, TransactionType } from '@shared/types';
@@ -23,28 +23,152 @@ export const types: Record<TransactionType, string> = {
 export const field = 'block w-full min-w-0 rounded-xl border border-line bg-[var(--card-soft)] px-3.5 py-2.5 text-ink placeholder:text-muted transition-colors focus:border-accent';
 export const primary = 'btn-primary w-full';
 
-export function Sheet({ title, onClose, busy, children }: {
-  title: string; onClose: () => void; busy: boolean; children: ReactNode;
+export function Sheet({ title, onClose, busy, compact = false, children }: {
+  title: string; onClose: () => void; busy: boolean; compact?: boolean; children: ReactNode;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
+  const [closing, setClosing] = useState(false);
+  const [dragY, setDragY] = useState(0);
+  const [dragging, setDragging] = useState(false);
+  const closeTimer = useRef<number>(0);
+  const dragState = useRef<{
+    active: boolean;
+    fromHandle: boolean;
+    startX: number;
+    startY: number;
+    startTime: number;
+    lastY: number;
+  }>({ active: false, fromHandle: false, startX: 0, startY: 0, startTime: 0, lastY: 0 });
+
+  const requestClose = useCallback(() => {
+    if (busy || closing) return;
+    const reduced = typeof window !== 'undefined'
+      && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (reduced) {
+      onClose();
+      return;
+    }
+    setClosing(true);
+    window.clearTimeout(closeTimer.current);
+    closeTimer.current = window.setTimeout(() => {
+      onClose();
+    }, 200);
+  }, [busy, closing, onClose]);
+
   useEffect(() => {
     const dialog = ref.current!;
-    dialog.showModal();
-    return () => dialog.close();
+    if (!dialog.open) dialog.showModal();
+    return () => {
+      window.clearTimeout(closeTimer.current);
+      if (dialog.open) dialog.close();
+    };
   }, []);
+
+  function beginDrag(e: TouchEvent, fromHandle: boolean) {
+    if (busy || closing || e.touches.length !== 1) return;
+    const target = e.target as HTMLElement | null;
+    if (!fromHandle && target?.closest('input, textarea, select, [data-no-sheet-drag]')) return;
+    const dialog = ref.current;
+    if (!fromHandle && dialog && dialog.scrollTop > 0) return;
+    const touch = e.touches[0]!;
+    dragState.current = {
+      active: fromHandle,
+      fromHandle,
+      startX: touch.clientX,
+      startY: touch.clientY,
+      startTime: Date.now(),
+      lastY: 0,
+    };
+    if (fromHandle) setDragging(true);
+  }
+
+  function moveDrag(e: TouchEvent) {
+    if (busy || closing || e.touches.length !== 1) return;
+    const st = dragState.current;
+    if (!st.startTime) return;
+    const touch = e.touches[0]!;
+    const dx = touch.clientX - st.startX;
+    const dy = touch.clientY - st.startY;
+
+    if (!st.active) {
+      const dialog = ref.current;
+      if (dialog && dialog.scrollTop > 0) {
+        st.startTime = 0;
+        return;
+      }
+      if (dy > 14 && dy > Math.abs(dx) * 1.45) {
+        st.active = true;
+        st.startY = touch.clientY;
+        setDragging(true);
+      } else if (dy < -8 || Math.abs(dx) > 14) {
+        st.startTime = 0;
+        return;
+      } else {
+        return;
+      }
+    }
+
+    const offset = Math.max(0, touch.clientY - st.startY);
+    st.lastY = offset;
+    setDragY(offset);
+  }
+
+  function endDrag() {
+    const st = dragState.current;
+    if (!st.startTime) return;
+    const wasActive = st.active;
+    const offset = st.lastY;
+    const elapsed = Math.max(1, Date.now() - st.startTime);
+    const velocity = offset / elapsed;
+    st.active = false;
+    st.startTime = 0;
+    st.lastY = 0;
+    setDragging(false);
+
+    if (wasActive && (offset > 92 || (offset > 36 && velocity > 0.55))) {
+      requestClose();
+    } else if (offset > 0) {
+      setDragY(0);
+    }
+  }
+
+  const dialogStyle: CSSProperties = closing
+    ? ({ '--sheet-drag-y': `${dragY}px` } as CSSProperties)
+    : dragY > 0 || dragging
+      ? {
+          transform: `translateY(${dragY}px)`,
+          transition: dragging ? 'none' : 'transform 0.26s cubic-bezier(0.32, 0.72, 0, 1)',
+        }
+      : { transition: 'transform 0.26s cubic-bezier(0.32, 0.72, 0, 1)' };
+
   return <dialog ref={ref} aria-label={title}
-    onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}
-    onClick={e => { if (!busy && e.target === e.currentTarget) onClose(); }}
-    className="animate-drawer fixed inset-x-0 bottom-0 top-auto mx-auto max-h-[92dvh] w-full max-w-[440px] overflow-y-auto overscroll-contain rounded-t-[28px] border-t border-line bg-card text-ink shadow-2xl backdrop:bg-black/45 backdrop:backdrop-blur-xs">
-    <div className="space-y-4 px-5 pt-3 pb-[calc(var(--safe-bottom)+24px)]">
-      <div className="mx-auto h-1 w-10 rounded-full bg-[var(--bar-track)]" aria-hidden="true" />
-      <header className="flex items-center justify-between gap-2">
-        <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
-        <button type="button" disabled={busy} aria-label="关闭弹窗"
-          className="btn-icon !size-8" onClick={onClose}>
-          <X size={16} aria-hidden="true" />
-        </button>
-      </header>
+    data-closing={closing ? 'true' : undefined}
+    style={dialogStyle}
+    onCancel={e => { e.preventDefault(); requestClose(); }}
+    onClick={e => { if (e.target === e.currentTarget) requestClose(); }}
+    onTouchStart={e => beginDrag(e, false)}
+    onTouchMove={moveDrag}
+    onTouchEnd={endDrag}
+    onTouchCancel={endDrag}
+    className={'sheet-dialog fixed inset-x-0 bottom-0 top-auto mx-auto w-full max-w-[440px] overscroll-contain rounded-t-[28px] border-t border-line bg-card text-ink shadow-2xl ' +
+      (compact ? 'max-h-[95dvh] overflow-hidden ' : 'max-h-[92dvh] overflow-y-auto ') +
+      (closing ? 'animate-drawer-out' : 'animate-drawer')}>
+    <div className={compact ? 'flex max-h-[95dvh] flex-col' : 'space-y-4 px-5 pt-3 pb-[calc(var(--safe-bottom)+24px)]'}>
+      <div
+        className={compact ? 'shrink-0 touch-none px-5 pt-2.5 pb-2' : 'touch-none'}
+        onTouchStart={e => { e.stopPropagation(); beginDrag(e, true); }}
+        onTouchMove={e => { e.stopPropagation(); moveDrag(e); }}
+        onTouchEnd={e => { e.stopPropagation(); endDrag(); }}
+        onTouchCancel={e => { e.stopPropagation(); endDrag(); }}>
+        <div className="mx-auto mb-2.5 h-1.5 w-10 rounded-full bg-[var(--bar-track)]" aria-hidden="true" />
+        <header className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-semibold tracking-tight">{title}</h2>
+          <button type="button" disabled={busy || closing} aria-label="关闭弹窗"
+            className="btn-icon !size-8" onClick={requestClose}>
+            <X size={16} aria-hidden="true" />
+          </button>
+        </header>
+      </div>
       {children}
     </div>
   </dialog>;
@@ -357,22 +481,24 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
       </div>
 
       <div className="col-span-2 flex flex-wrap gap-2">
-        {txType === 'expense' && <label className={'inset-surface inline-flex cursor-pointer items-center gap-2 border px-3.5 py-2 text-xs font-medium transition-colors ' +
+        {txType === 'expense' && <label className={'inset-surface inline-flex cursor-pointer items-center gap-2.5 border px-3.5 py-2 text-xs font-medium transition-colors ' +
           (reimbursable ? 'border-amber-500/60 bg-amber-500/12 text-ink' : 'border-line')}>
-          <input role="switch" type="checkbox" checked={reimbursable}
+          <span>可报销（计入报销池）</span>
+          <input role="switch" type="checkbox" className="ios-switch"
+            style={{ '--switch-on': '#d97706' } as CSSProperties}
+            checked={reimbursable}
             onChange={e => {
               reimbManualRef.current = true;
               setReimbursable(e.target.checked);
             }} />
-          <span>可报销（计入报销池）</span>
         </label>}
-        <label className="inset-surface inline-flex cursor-pointer items-center gap-2 border border-line px-3.5 py-2 text-xs font-medium">
-          <input role="switch" type="checkbox" checked={aa} onChange={e => setAA(e.target.checked)} />
+        <label className="inset-surface inline-flex cursor-pointer items-center gap-2.5 border border-line px-3.5 py-2 text-xs font-medium">
           <span>AA 分摊</span>
+          <input role="switch" type="checkbox" className="ios-switch" checked={aa} onChange={e => setAA(e.target.checked)} />
         </label>
-        {aa && <label className="inset-surface inline-flex cursor-pointer items-center gap-2 border border-line px-3.5 py-2 text-xs font-medium">
-          <input role="switch" type="checkbox" name="settled" defaultChecked={t?.aaSettled} />
+        {aa && <label className="inset-surface inline-flex cursor-pointer items-center gap-2.5 border border-line px-3.5 py-2 text-xs font-medium">
           <span>对方已结清</span>
+          <input role="switch" type="checkbox" className="ios-switch" name="settled" defaultChecked={t?.aaSettled} />
         </label>}
       </div>
 

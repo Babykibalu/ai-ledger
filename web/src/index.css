@@ -465,6 +465,155 @@ html[data-skin="midnight"] {
     -webkit-touch-callout: none;
     user-select: none;
   }
+
+  /* 隐藏横向滚动条（保留顺滑惯性滚动） */
+  .no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+  .no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  /* iOS 原生风格胶囊 Toggle 开关 */
+  input[type="checkbox"][role="switch"],
+  .ios-switch {
+    -webkit-appearance: none;
+    appearance: none;
+    position: relative;
+    display: inline-block;
+    width: 42px;
+    height: 24px;
+    flex-shrink: 0;
+    margin: 0;
+    border: none;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text) 18%, var(--card));
+    cursor: pointer;
+    vertical-align: middle;
+    transition: background-color 0.22s cubic-bezier(0.32, 0.72, 0, 1);
+    -webkit-tap-highlight-color: transparent;
+  }
+  input[type="checkbox"][role="switch"]::after,
+  .ios-switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 20px;
+    height: 20px;
+    border-radius: 999px;
+    background: #ffffff;
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22), 0 0.5px 1px rgba(0, 0, 0, 0.12);
+    transition: transform 0.22s cubic-bezier(0.32, 0.72, 0, 1), width 0.16s ease;
+  }
+  input[type="checkbox"][role="switch"]:checked,
+  .ios-switch:checked {
+    background: var(--switch-on, var(--accent));
+  }
+  input[type="checkbox"][role="switch"]:checked::after,
+  .ios-switch:checked::after {
+    transform: translateX(18px);
+  }
+  input[type="checkbox"][role="switch"]:active:not(:disabled)::after,
+  .ios-switch:active:not(:disabled)::after {
+    width: 23px;
+  }
+  input[type="checkbox"][role="switch"]:checked:active:not(:disabled)::after,
+  .ios-switch:checked:active:not(:disabled)::after {
+    transform: translateX(15px);
+  }
+  input[type="checkbox"][role="switch"]:disabled,
+  .ios-switch:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  /* 细腻骨架屏 shimmer（自动适配所有浅色/暗黑主题） */
+  .skeleton {
+    position: relative;
+    overflow: hidden;
+    background: var(--card-soft);
+  }
+  .skeleton::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: translateX(-100%);
+    background: linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in srgb, var(--card) 58%, transparent) 50%,
+      transparent 100%
+    );
+    animation: skeleton-shimmer 1.45s ease-in-out infinite;
+  }
+
+  /* 抽屉弹窗与背景遮罩平滑过渡 */
+  .sheet-dialog {
+    will-change: transform;
+  }
+  .sheet-dialog::backdrop {
+    background: rgba(0, 0, 0, 0.44);
+    -webkit-backdrop-filter: blur(4px);
+    backdrop-filter: blur(4px);
+    transition: opacity 0.22s ease;
+  }
+  .sheet-dialog[data-closing="true"]::backdrop {
+    opacity: 0;
+  }
+
+  /* 自研 iOS 算账数字键盘 */
+  .keypad-surface {
+    background: color-mix(in srgb, var(--card-soft) 78%, var(--card));
+    border-top: 1px solid var(--border);
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+  .keypad-key {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 46px;
+    border-radius: 13px;
+    border: 1px solid var(--border);
+    background: var(--card);
+    color: var(--text);
+    font-family: var(--font-num);
+    font-size: 20px;
+    font-weight: 600;
+    box-shadow: 0 1px 1px rgba(12, 19, 34, 0.05);
+    transition: transform 0.09s ease, background-color 0.1s ease, border-color 0.1s ease;
+    touch-action: manipulation;
+  }
+  .keypad-key:active:enabled {
+    transform: scale(0.95);
+    background: var(--card-soft);
+  }
+  .keypad-key-op {
+    background: color-mix(in srgb, var(--card-soft) 85%, var(--card));
+    color: var(--text);
+    font-size: 19px;
+    font-weight: 600;
+  }
+  .keypad-key-op:active:enabled {
+    background: var(--accent-soft);
+    color: var(--accent);
+  }
+  .keypad-key-submit {
+    border-color: transparent;
+    background: var(--accent);
+    color: #ffffff;
+    font-family: var(--font-body);
+    font-size: 15px;
+    font-weight: 600;
+    box-shadow: 0 6px 16px -6px color-mix(in srgb, var(--accent) 65%, transparent);
+  }
+  .keypad-key-submit:active:enabled {
+    transform: scale(0.96);
+    opacity: 0.92;
+  }
 }
 
 /* 防止 iOS Safari / PWA 点击 < 16px 输入框时自动放大页面 */
@@ -478,6 +627,15 @@ html[data-skin="midnight"] {
 
 @keyframes drawer-in {
   from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+@keyframes drawer-out {
+  from { transform: translateY(var(--sheet-drag-y, 0px)); }
+  to { transform: translateY(104%); }
+}
+@keyframes backdrop-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes banner-in {
   from { opacity: 0; transform: translateY(-18px) scale(0.96); }
@@ -486,9 +644,14 @@ html[data-skin="midnight"] {
   20%, 60% { transform: translateX(-6px); }
   40%, 80% { transform: translateX(6px); }
 }
+@keyframes skeleton-shimmer {
+  100% { transform: translateX(100%); }
+}
 
 @media (prefers-reduced-motion: no-preference) {
-  .animate-drawer { animation: drawer-in 0.28s cubic-bezier(0.2, 0.85, 0.25, 1); }
+  .animate-drawer { animation: drawer-in 0.32s cubic-bezier(0.32, 0.72, 0, 1); }
+  .animate-drawer-out { animation: drawer-out 0.21s cubic-bezier(0.4, 0, 1, 1) forwards; }
+  .sheet-dialog::backdrop { animation: backdrop-in 0.24s ease-out; }
   .animate-banner { animation: banner-in 0.26s cubic-bezier(0.2, 0.9, 0.3, 1.1); }
   .pin-shake { animation: pin-shake 0.3s ease-out; }
 }
@@ -497,5 +660,9 @@ html[data-skin="midnight"] {
   *, *::before, *::after {
     scroll-behavior: auto !important;
     transition-duration: 0.01ms !important;
+  }
+  .skeleton::after {
+    animation: none;
+    display: none;
   }
 }

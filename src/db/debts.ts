@@ -105,13 +105,71 @@ export function aggregateDebtPeople(records: readonly DebtRecordDTO[]): {
   };
 }
 
+export interface DebtPersonAggRow {
+  person: string;
+  lend_cents: number;
+  repay_cents: number;
+  borrow_cents: number;
+  return_cents: number;
+  cnt: number;
+  last_at: string;
+}
+
+/** 将 SQL GROUP BY 全量聚合行组装为排序后的按人汇总与总览 */
+export function buildDebtSummaryFromAggRows(rows: readonly DebtPersonAggRow[]): {
+  summary: DebtPoolSummary;
+  people: DebtPersonSummary[];
+} {
+  const people: DebtPersonSummary[] = rows.map((r) => {
+    const lendCents = Number(r.lend_cents ?? 0);
+    const repayCents = Number(r.repay_cents ?? 0);
+    const borrowCents = Number(r.borrow_cents ?? 0);
+    const returnCents = Number(r.return_cents ?? 0);
+    return {
+      person: String(r.person ?? '').trim() || '未命名对象',
+      netCents: lendCents - repayCents - borrowCents + returnCents,
+      lendCents,
+      repayCents,
+      borrowCents,
+      returnCents,
+      count: Number(r.cnt ?? 0),
+      lastAt: String(r.last_at ?? ''),
+    };
+  });
+
+  people.sort((a, b) => {
+    const aActive = a.netCents !== 0 ? 1 : 0;
+    const bActive = b.netCents !== 0 ? 1 : 0;
+    if (aActive !== bActive) return bActive - aActive;
+    if (Math.abs(a.netCents) !== Math.abs(b.netCents)) return Math.abs(b.netCents) - Math.abs(a.netCents);
+    return b.lastAt.localeCompare(a.lastAt);
+  });
+
+  let receivableCents = 0;
+  let payableCents = 0;
+  let activePeopleCount = 0;
+  for (const p of people) {
+    if (p.netCents > 0) {
+      receivableCents += p.netCents;
+      activePeopleCount += 1;
+    } else if (p.netCents < 0) {
+      payableCents += -p.netCents;
+      activePeopleCount += 1;
+    }
+  }
+  return {
+    summary: { receivableCents, payableCents, activePeopleCount },
+    people,
+  };
+}
+
 export async function getDebtPoolSummary(db: D1Database): Promise<DebtPoolSummary> {
   const { results } = await db
     .prepare(
-      `SELECT person,
+      `SELECT COALESCE(NULLIF(TRIM(person), ''), '未命名对象') AS person,
          SUM(CASE WHEN direction IN ('lend', 'return') THEN amount_cents ELSE -amount_cents END) AS net_cents
        FROM debt_records
-       GROUP BY person`,
+       GROUP BY COALESCE(NULLIF(TRIM(person), ''), '未命名对象')`,
     )
     .all<{ person: string; net_cents: number }>();
   let receivableCents = 0;
@@ -130,14 +188,29 @@ export async function getDebtPoolSummary(db: D1Database): Promise<DebtPoolSummar
   return { receivableCents, payableCents, activePeopleCount };
 }
 
+/** 全量 SQL GROUP BY 聚合按人余额（不受明细 limit 截断影响），同时按倒序返回最新 limit 条流水 */
 export async function getDebtSummary(db: D1Database, limit = 300): Promise<DebtSummaryResponse> {
-  const { results } = await db
-    .prepare('SELECT * FROM debt_records ORDER BY occurred_at DESC, created_at DESC LIMIT ?')
-    .bind(limit)
-    .all<DebtRecordRow>();
-  const records = results.map(debtRowToDTO);
-  const { summary, people } = aggregateDebtPeople(records);
-  return { ...summary, people, records };
+  const [aggRes, listRes] = await db.batch<DebtPersonAggRow | DebtRecordRow>([
+    db.prepare(
+      `SELECT
+         COALESCE(NULLIF(TRIM(person), ''), '未命名对象') AS person,
+         COALESCE(SUM(CASE WHEN direction = 'lend' THEN amount_cents ELSE 0 END), 0) AS lend_cents,
+         COALESCE(SUM(CASE WHEN direction = 'repay' THEN amount_cents ELSE 0 END), 0) AS repay_cents,
+         COALESCE(SUM(CASE WHEN direction = 'borrow' THEN amount_cents ELSE 0 END), 0) AS borrow_cents,
+         COALESCE(SUM(CASE WHEN direction = 'return' THEN amount_cents ELSE 0 END), 0) AS return_cents,
+         COUNT(*) AS cnt,
+         MAX(occurred_at) AS last_at
+       FROM debt_records
+       GROUP BY COALESCE(NULLIF(TRIM(person), ''), '未命名对象')`,
+    ),
+    db
+      .prepare('SELECT * FROM debt_records ORDER BY occurred_at DESC, created_at DESC LIMIT ?')
+      .bind(limit),
+  ]);
+  const aggRows = (aggRes?.results ?? []) as DebtPersonAggRow[];
+  const recordRows = (listRes?.results ?? []) as DebtRecordRow[];
+  const { summary, people } = buildDebtSummaryFromAggRows(aggRows);
+  return { ...summary, people, records: recordRows.map(debtRowToDTO) };
 }
 
 export async function getDebtRecord(db: D1Database, id: string): Promise<DebtRecordDTO | null> {

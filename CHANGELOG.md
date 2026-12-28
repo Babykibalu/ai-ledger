@@ -4,8 +4,23 @@
 
 ## [Unreleased]（待发布改动，基线：`v0.3.0`）
 
-### 优化
-- **交通出行新增「大巴客车」与「电瓶车充电」细项**（[shared/categories.ts](shared/categories.ts)、[src/ai/classify.ts](src/ai/classify.ts)、[web/src/utils/icons.ts](web/src/utils/icons.ts)）：支持手动记账一键点选「大巴客车」「电瓶车充电」，AI 规则与图标匹配同步支持大巴、客车、客运、汽车票、机场大巴以及电瓶车/电动车充电、驴充充、云易充、铁塔换电等关键词（配 `🚌` / `🔋` 图标）；Service Worker 升级至 `v12`。
+### 新增功能与升级（v0.4 第一阶段）
+- **「3 秒速记」极速抽屉与 iOS 原生手感**（[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)、[web/src/components/TrendLineChart.tsx](web/src/components/TrendLineChart.tsx)、[web/src/pages/LedgerPage.tsx](web/src/pages/LedgerPage.tsx)、[web/src/index.css](web/src/index.css)）：
+  - 手动记账升级为紧凑单屏布局 + 自研 iOS 算账数字键盘（支持 `12+8.5` 连续加减实时计算，聚焦文字框自动切系统键盘），记住上次入口偏好；
+  - 底部抽屉新增弹簧进退场过渡与顶部把手跟手下拉关闭；开关统一升级为 iOS 胶囊 Toggle；折线/柱状图支持移动端手指滑动跟指查数（Touch Scrubbing）；明细页加载态升级为 shimmer 骨架屏。
+- **Local-First 真离线可读与秒开 PWA**（[web/public/sw.js](web/public/sw.js)、[web/src/offline/idbCache.ts](web/src/offline/idbCache.ts)、[web/src/api/client.ts](web/src/api/client.ts)、[web/index.html](web/index.html)、[web/public/manifest.webmanifest](web/public/manifest.webmanifest)）：
+  - Service Worker 升级至 `v13`，导航 `/` 改为 Cache-First + 后台静默更新，消除国内弱网 3.5 秒超时白屏；
+  - 新增零依赖 IndexedDB 本地只读缓存，断网也可浏览历史账单、统计报表、报销池与借还汇总，退出或 401 自动清空私有缓存；新增 `icon-180.png` / `icon-512.png` 兼容 iOS 主屏图标。
+- **安全加固与全库 JSON 备份恢复**（[migrations/0006_v04_hardening.sql](migrations/0006_v04_hardening.sql)、[src/middleware/authRateLimit.ts](src/middleware/authRateLimit.ts)、[src/routes/auth.ts](src/routes/auth.ts)、[src/index.ts](src/index.ts)、[src/db/backup.ts](src/db/backup.ts)、[src/routes/backup.ts](src/routes/backup.ts)、[web/src/pages/SettingsPage.tsx](web/src/pages/SettingsPage.tsx)）：
+  - 新增 D1 阶梯式登录防爆破锁定（`auth_attempts` 表）、CSP/HSTS/X-Frame-Options 等全套安全响应头，并收紧未登录 `/api/auth/status` 响应；
+  - 新增 `/api/backup` 全库 JSON 导出与 `/api/backup/import` 幂等合并导入（覆盖交易、报销到账、借还、商户规则与设置），设置页提供一键备份与恢复；`scripts/setup.mjs` 改为幂等保留已有 PIN/Token 避免冲断快捷指令。
+
+### 修复与优化
+- **三大后端隐患修复与单测加固**（[shared/categories.ts](shared/categories.ts)、[src/db/debts.ts](src/db/debts.ts)、[src/db/transactions.ts](src/db/transactions.ts)、[src/services/stats.ts](src/services/stats.ts)、[tests/v04.test.ts](tests/v04.test.ts)）：
+  - 修复 `resolveCategory` 未知分类兜底错位至转账项的问题；
+  - `getDebtSummary` 改为 SQL `GROUP BY` 全表聚合人均净余额，彻底消除超过 300 笔截断算偏；
+  - 月报订阅检测改为 SQL 预过滤（近 800 天仅扫 `>=2` 次高频商户）并新增复合索引 `idx_transactions_occurred_type_reimb`，修正 `reimbursePendingCount` 口径；单测扩充至 25/25。
+- **交通出行新增「大巴客车」与「电瓶车充电」细项**（[shared/categories.ts](shared/categories.ts)、[src/ai/classify.ts](src/ai/classify.ts)、[web/src/utils/icons.ts](web/src/utils/icons.ts)）：支持手动记账一键点选「大巴客车」「电瓶车充电」，AI 规则与图标匹配同步支持大巴、客车、客运、汽车票、机场大巴以及电瓶车/电动车充电、驴充充、云易充、铁塔换电等关键词（配 `🚌` / `🔋` 图标）。
 
 ---
 

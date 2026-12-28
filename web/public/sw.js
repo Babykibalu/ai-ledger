@@ -1,8 +1,8 @@
 const PREFIX = 'ai-ledger-shell-';
-const VERSION = PREFIX + 'v12';
+const VERSION = PREFIX + 'v13';
 // 注意：Cloudflare Workers 静态资源会把 /index.html 307 重定向到 /，因此外壳只缓存 /
-const SHELL = ['/', '/offline.html', '/manifest.webmanifest', '/icon.svg'];
-const NAV_TIMEOUT_MS = 3500;
+const SHELL = ['/', '/offline.html', '/manifest.webmanifest', '/icon.svg', '/icon-180.png', '/icon-512.png'];
+const BG_TIMEOUT_MS = 5000;
 
 function cacheable(response) {
   return response && response.ok && response.type === 'basic' && !response.redirected &&
@@ -66,26 +66,29 @@ function fetchWithTimeout(request, timeoutMs, extraInit) {
   return fetch(request, { ...extraInit, signal: controller.signal }).finally(() => clearTimeout(timer));
 }
 
-async function serveNavigation(request) {
+async function refreshNavigationInBackground(cache, request) {
+  if (!cache) return;
+  if (self.navigator && self.navigator.onLine === false) return;
+  try {
+    const response = await fetchWithTimeout(request, BG_TIMEOUT_MS, { cache: 'no-cache' });
+    if (cacheable(response)) {
+      const cloneForCache = response.clone();
+      const cloneForAssets = response.clone();
+      await cache.put('/', cloneForCache).catch(() => {});
+      await cloneForAssets.text().then(html => precacheAssetsFromHtml(cache, html)).catch(() => {});
+    }
+  } catch {
+    // 后台静默更新失败不影响前台秒开
+  }
+}
+
+async function serveNavigation(event, request) {
   const cache = await caches.open(VERSION).catch(() => null);
   const cached = await cache?.match('/');
 
+  // Cache-First + 后台静默更新：命中本地壳即 0ms 返回，消除无 VPN 时 workers.dev 超时白屏
   if (cached) {
-    // 明确离线时 0ms 直接返回缓存壳
-    if (self.navigator && self.navigator.onLine === false) return cached;
-    // 无 VPN 时 workers.dev 可能长时间挂起：限时探测，超时直接返回本地缓存壳
-    try {
-      const response = await fetchWithTimeout(request, NAV_TIMEOUT_MS, { cache: 'no-cache' });
-      if (cache && cacheable(response)) {
-        const cloneForCache = response.clone();
-        const cloneForAssets = response.clone();
-        await cache.put('/', cloneForCache).catch(() => {});
-        cloneForAssets.text().then(html => precacheAssetsFromHtml(cache, html)).catch(() => {});
-      }
-      if (response.ok) return response;
-    } catch {
-      return cached;
-    }
+    event.waitUntil(refreshNavigationInBackground(cache, request));
     return cached;
   }
 
@@ -95,7 +98,7 @@ async function serveNavigation(request) {
       const cloneForCache = response.clone();
       const cloneForAssets = response.clone();
       await cache.put('/', cloneForCache).catch(() => {});
-      cloneForAssets.text().then(html => precacheAssetsFromHtml(cache, html)).catch(() => {});
+      event.waitUntil(cloneForAssets.text().then(html => precacheAssetsFromHtml(cache, html)).catch(() => {}));
     }
     return response;
   } catch {
@@ -103,14 +106,16 @@ async function serveNavigation(request) {
   }
 }
 
-async function serveStatic(request, asset, allowed) {
+async function serveStatic(event, request, asset, allowed) {
   const cache = await caches.open(VERSION).catch(() => null);
   const hit = await cache?.match(request);
   if (hit) {
-    if (!asset && allowed) {
-      fetchWithTimeout(request, 3500)
-        .then(res => { if (cache && cacheable(res)) return cache.put(request, res); })
-        .catch(() => {});
+    if (!asset && allowed && (!self.navigator || self.navigator.onLine !== false)) {
+      event.waitUntil(
+        fetchWithTimeout(request, BG_TIMEOUT_MS)
+          .then(res => { if (cache && cacheable(res)) return cache.put(request, res); })
+          .catch(() => {}),
+      );
     }
     return hit;
   }
@@ -129,14 +134,15 @@ self.addEventListener('fetch', event => {
   const { request } = event;
   if (request.method !== 'GET' || request.headers.has('Authorization')) return;
   const { origin, pathname, search } = new URL(request.url);
+  // 严禁缓存 /api/* 与 /health
   if (origin !== self.location.origin || /^\/(api|health)(\/|$)/i.test(pathname)) return;
 
   const navigation = request.mode === 'navigate';
   if (navigation) {
-    event.respondWith(serveNavigation(request));
+    event.respondWith(serveNavigation(event, request));
     return;
   }
   const asset = pathname.startsWith('/assets/');
   const allowed = asset || (!search && SHELL.includes(pathname));
-  if (allowed) event.respondWith(serveStatic(request, asset, allowed));
+  if (allowed) event.respondWith(serveStatic(event, request, asset, allowed));
 });

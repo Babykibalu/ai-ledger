@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import type { AppEnv } from './env';
 import { authRoutes } from './routes/auth';
+import { backupRoutes } from './routes/backup';
 import { ingestRoutes } from './routes/ingest';
 import { transactionRoutes } from './routes/transactions';
 import { accountRoutes } from './routes/account';
@@ -11,9 +12,30 @@ import { apiError, HttpError } from './utils/http';
 
 const app = new Hono<AppEnv>();
 
+const CONTENT_SECURITY_POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "worker-src 'self'",
+  "manifest-src 'self'",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
 app.use('*', async (c, next) => {
   await next();
   c.header('X-Robots-Tag', 'noindex, nofollow');
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('X-Frame-Options', 'DENY');
+  c.header('Referrer-Policy', 'no-referrer');
+  c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), payment=(), usb=()');
+  c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  c.header('Content-Security-Policy', CONTENT_SECURITY_POLICY);
 });
 
 app.onError((err, c) => {
@@ -25,6 +47,7 @@ app.onError((err, c) => {
 app.get('/health', (c) => c.json({ ok: true }));
 app.get('/robots.txt', (c) => c.text('User-agent: *\nDisallow: /'));
 app.route('/api/auth', authRoutes);
+app.route('/api/backup', backupRoutes);
 app.route('/api/ingest', ingestRoutes);
 app.route('/api/transactions', transactionRoutes);
 app.route('/api/reimbursements', reimbursementRoutes);

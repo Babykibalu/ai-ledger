@@ -76,12 +76,16 @@ export function findCategoryByName(name: string, extra: readonly CategoryDef[] =
   return [...DEFAULT_CATEGORIES, ...extra].find((c) => c.name === n || c.id === n);
 }
 
+const FALLBACK_CATEGORY: CategoryDef =
+  EXPENSE_CATEGORIES.find((c) => c.id === DEFAULT_CATEGORY_ID) ??
+  (EXPENSE_CATEGORIES[EXPENSE_CATEGORIES.length - 1] as CategoryDef);
+
 /** 未知 id 回落到「其他/待认领」 */
 export function resolveCategory(idOrName: string, extra: readonly CategoryDef[] = []): CategoryDef {
   return (
     getCategory(idOrName, extra) ??
     findCategoryByName(idOrName, extra) ??
-    (DEFAULT_CATEGORIES[DEFAULT_CATEGORIES.length - 1] as CategoryDef)
+    FALLBACK_CATEGORY
   );
 }
 

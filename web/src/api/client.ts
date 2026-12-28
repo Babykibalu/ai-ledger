@@ -1,16 +1,34 @@
 import type {
   ApiError, AppSettings, AssistantChatRequest, AssistantChatResponse, AuthStatusResponse,
-  CreateDebtRecordInput, CreateReimbursePayoutInput, CreateTransactionInput,
+  BackupImportResponse, CreateDebtRecordInput, CreateReimbursePayoutInput, CreateTransactionInput,
   DebtRecordDTO, DebtSummaryResponse, IngestItemResult, IngestRequest, IngestResponse,
   ListTransactionsQuery, ListTransactionsResponse, LoginRequest, LoginResponse,
   MerchantRuleDTO, ReimbursePayoutDTO, ReimburseSummaryResponse, StatsResponse, SubscriptionAlert,
   TransactionDTO, UpdateDebtRecordInput, UpdateReimbursePayoutInput, UpdateSettingsInput,
   UpdateTransactionInput, YearlyStatsResponse,
 } from '@shared/types';
+import { clearAllApiCache, readCachedApi, writeCachedApi } from '../offline/idbCache';
 
 const TOKEN_KEY = 'ai_ledger_token';
 const SETTINGS_CACHE_KEY = 'ai_ledger_cached_settings';
 const PROVIDERS_CACHE_KEY = 'ai_ledger_cached_providers';
+const CACHEABLE_READ_PREFIXES = [
+  '/transactions',
+  '/stats',
+  '/reimbursements',
+  '/debts',
+  '/settings',
+  '/rules',
+  '/subscriptions',
+];
+
+function isCacheableRead(path: string, method: string, download: boolean): boolean {
+  if (method !== 'GET' || download) return false;
+  const pathname = path.split('?')[0] ?? path;
+  return CACHEABLE_READ_PREFIXES.some(
+    prefix => pathname === prefix || pathname.startsWith(prefix + '/'),
+  );
+}
 
 export const DEFAULT_OFFLINE_SETTINGS: AppSettings = {
   theme: 'apple',
@@ -23,8 +41,14 @@ export const DEFAULT_OFFLINE_SETTINGS: AppSettings = {
 export const getToken = () => localStorage.getItem(TOKEN_KEY);
 
 export function setToken(token: string | null) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+  } else {
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(SETTINGS_CACHE_KEY);
+    localStorage.removeItem(PROVIDERS_CACHE_KEY);
+    void clearAllApiCache();
+  }
 }
 
 export function loadCachedSettings(): AppSettings | null {
@@ -93,7 +117,18 @@ async function request<T>(
   timeoutMs = 12_000,
 ): Promise<T> {
   const token = getToken();
-  if (!navigator.onLine) throw networkError();
+  const cacheable = Boolean(token) && isCacheableRead(path, method, download);
+
+  async function tryOfflineFallback(): Promise<T | null> {
+    if (!cacheable) return null;
+    return readCachedApi<T>(path);
+  }
+
+  if (!navigator.onLine) {
+    const cached = await tryOfflineFallback();
+    if (cached !== null) return cached;
+    throw networkError();
+  }
   const headers = new Headers();
   if (token) headers.set('Authorization', 'Bearer ' + token);
   if (data !== undefined) headers.set('Content-Type', 'application/json');
@@ -104,6 +139,8 @@ async function request<T>(
   try {
     response = await fetch('/api' + path, { method, headers, body, cache: 'no-store', signal: controller.signal });
   } catch {
+    const cached = await tryOfflineFallback();
+    if (cached !== null) return cached;
     throw networkError();
   } finally {
     window.clearTimeout(timer);
@@ -114,15 +151,23 @@ async function request<T>(
       setToken(null);
       unauthorized?.();
     }
+    if (response.status >= 500) {
+      const cached = await tryOfflineFallback();
+      if (cached !== null) return cached;
+    }
     const error: Partial<ApiError & { message: string }> | null = await response.json().catch(() => null);
     throw new ApiRequestError(error?.error || error?.message || '请求失败 (' + response.status + ')',
       response.status, error?.code);
   }
 
   try {
-    return (download ? await response.blob() : await response.json()) as T;
+    const result = (download ? await response.blob() : await response.json()) as T;
+    if (cacheable) void writeCachedApi(path, result);
+    return result;
   } catch (error) {
     if (error instanceof SyntaxError) throw new ApiRequestError('服务器返回格式异常', response.status);
+    const cached = await tryOfflineFallback();
+    if (cached !== null) return cached;
     throw networkError();
   }
 }
@@ -187,8 +232,8 @@ export const updateSettings = (input: UpdateSettingsInput) =>
 export const chatAssistant = (req: AssistantChatRequest) =>
   request<AssistantChatResponse>('/assistant/chat', 'POST', req, false, 35_000);
 
-async function downloadCsv(path: string, filename: string): Promise<void> {
-  const blob = await request<Blob>(path, 'GET', undefined, true);
+async function downloadBlob(path: string, filename: string, timeoutMs = 12_000): Promise<void> {
+  const blob = await request<Blob>(path, 'GET', undefined, true, timeoutMs);
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -203,7 +248,13 @@ async function downloadCsv(path: string, filename: string): Promise<void> {
 }
 
 export const exportCsv = (month: string) =>
-  downloadCsv('/export' + monthQuery(month), 'ai-ledger-' + month + '.csv');
+  downloadBlob('/export' + monthQuery(month), 'ai-ledger-' + month + '.csv');
 
 export const exportYearCsv = (year: string) =>
-  downloadCsv('/export' + yearQuery(year), 'ai-ledger-' + year + '.csv');
+  downloadBlob('/export' + yearQuery(year), 'ai-ledger-' + year + '.csv');
+
+export const downloadFullBackup = (): Promise<void> =>
+  downloadBlob('/backup', 'ai-ledger-backup-' + new Date().toISOString().slice(0, 10) + '.json', 30_000);
+
+export const importFullBackup = (payload: unknown): Promise<BackupImportResponse> =>
+  request<BackupImportResponse>('/backup/import', 'POST', payload, false, 60_000);

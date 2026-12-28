@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   MonthlyTotalItem,
+  ReimbursePoolSummary,
   StatsResponse,
   SubscriptionAlert,
   WeeklyTotalItem,
@@ -8,10 +9,11 @@ import type {
 } from '../../shared/types';
 import {
   dailyInRange,
-  expensesSince,
   monthAggregates,
   monthHeadlineCents,
   needsReviewCount,
+  recurringExpenseCandidatesSince,
+  unsettledReimburseCount,
   yearAggregates,
   yearHeadlineCents,
 } from '../db/transactions';
@@ -26,11 +28,17 @@ import {
   shiftMonth,
   toShanghaiIso,
 } from '../utils/time';
-import { detectSubscriptions } from './subscriptions';
+import { SUBSCRIPTION_LOOKBACK_DAYS, detectSubscriptions } from './subscriptions';
+
+/** 按报销池余额与未结清标记计算待报销笔数：池已结平/盈余时归零，有余额时优先取未结清笔数 */
+export function resolveReimbursePendingCount(pool: ReimbursePoolSummary, unsettledCount: number): number {
+  if (pool.balanceCents <= 0) return 0;
+  return unsettledCount > 0 ? unsettledCount : pool.expenseCount;
+}
 
 export async function computeSubscriptions(db: D1Database, now: Date = new Date()): Promise<SubscriptionAlert[]> {
-  const since = toShanghaiIso(new Date(now.getTime() - 800 * DAY_MS));
-  return detectSubscriptions(await expensesSince(db, since), now);
+  const since = toShanghaiIso(new Date(now.getTime() - SUBSCRIPTION_LOOKBACK_DAYS * DAY_MS));
+  return detectSubscriptions(await recurringExpenseCandidatesSince(db, since), now);
 }
 
 export async function computeStats(
@@ -44,13 +52,14 @@ export async function computeStats(
   const weekWindows = recentWeekRanges(8, now);
   const weekSpanStart = weekWindows[0]!.start;
   const weekSpanEnd = weekWindows[weekWindows.length - 1]!.end;
-  const [agg, prev, review, subs, weekDays, reimbursePool, debtSummary] = await Promise.all([
+  const [agg, prev, review, subs, weekDays, reimbursePool, unsettledReimb, debtSummary] = await Promise.all([
     monthAggregates(db, month, excludeReimbursable),
     monthHeadlineCents(db, shiftMonth(month, -1), excludeReimbursable),
     needsReviewCount(db),
     computeSubscriptions(db, now),
     dailyInRange(db, weekSpanStart, weekSpanEnd, excludeReimbursable),
     getReimbursePoolSummary(db),
+    unsettledReimburseCount(db),
     getDebtPoolSummary(db),
   ]);
   const weekly: WeeklyTotalItem[] = weekWindows.map((w) => {
@@ -92,7 +101,7 @@ export async function computeStats(
     needsReviewCount: review,
     aaPendingCents: agg.aaPendingCents,
     reimbursePendingCents: Math.max(0, reimbursePool.balanceCents),
-    reimbursePendingCount: reimbursePool.expenseCount,
+    reimbursePendingCount: resolveReimbursePendingCount(reimbursePool, unsettledReimb),
     reimbursePool,
     reimbursableExpenseCents: agg.reimbursableExpenseCents,
     excludeReimbursable,
@@ -116,10 +125,11 @@ export async function computeYearlyStats(
 ): Promise<YearlyStatsResponse> {
   const s = settings ?? (await getSettings(db));
   const prevYear = String(Number(year) - 1).padStart(4, '0');
-  const [agg, prev, reimbursePool, debtSummary] = await Promise.all([
+  const [agg, prev, reimbursePool, unsettledReimb, debtSummary] = await Promise.all([
     yearAggregates(db, year, excludeReimbursable),
     yearHeadlineCents(db, prevYear, excludeReimbursable),
     getReimbursePoolSummary(db),
+    unsettledReimburseCount(db),
     getDebtPoolSummary(db),
   ]);
   const byMonth = new Map(agg.monthly.map((m) => [m.month, m]));
@@ -148,7 +158,7 @@ export async function computeYearlyStats(
     prevYearIncomeCents: prev.incomeCents,
     aaPendingCents: agg.aaPendingCents,
     reimbursePendingCents: Math.max(0, reimbursePool.balanceCents),
-    reimbursePendingCount: reimbursePool.expenseCount,
+    reimbursePendingCount: resolveReimbursePendingCount(reimbursePool, unsettledReimb),
     reimbursePool,
     reimbursableExpenseCents: agg.reimbursableExpenseCents,
     excludeReimbursable,

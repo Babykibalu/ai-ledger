@@ -1,7 +1,7 @@
-import { useEffect, useState } from 'react';
-import { Check, Copy, CreditCard, RotateCcw } from 'lucide-react';
+import { useEffect, useRef, useState, type ChangeEvent } from 'react';
+import { Check, Copy, CreditCard, Database, Download, RotateCcw, Upload } from 'lucide-react';
 import type { AppSettings, AuthStatusResponse, CreateTransactionInput, MerchantRuleDTO, UpdateSettingsInput } from '@shared/types';
-import { deleteRule, listRules, updateSettings } from '../api/client';
+import { deleteRule, downloadFullBackup, importFullBackup, listRules, updateSettings } from '../api/client';
 import { CORE_THEMES, EXTRA_SKINS, type useTheme } from '../hooks/useTheme';
 import { addBankCard, loadBankCards, removeBankCard, resetBankCards } from '../utils/bankCards';
 import { centsToYuan, formatMoney, parseAmount } from '../utils/format';
@@ -53,6 +53,15 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [bankCards, setBankCards] = useState<string[]>(() => loadBankCards());
   const [newCard, setNewCard] = useState('');
+  const [backingUp, setBackingUp] = useState(false);
+  const [restoring, setRestoring] = useState(false);
+  const [pendingBackup, setPendingBackup] = useState<{
+    fileName: string;
+    payload: unknown;
+    summaryText: string;
+  } | null>(null);
+  const [lastImportSummary, setLastImportSummary] = useState('');
+  const backupInputRef = useRef<HTMLInputElement>(null);
   const endpoint = window.location.origin + '/api/ingest';
 
   useEffect(() => setBudget(centsToYuan(settings.monthlyBudgetCents)), [settings.monthlyBudgetCents]);
@@ -106,6 +115,76 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
       onToast('接口地址已复制到剪贴板');
     } catch {
       onToast('无法自动复制，请长按上方地址手动复制');
+    }
+  }
+
+  async function handleExportBackup() {
+    if (backingUp || restoring) return;
+    setBackingUp(true);
+    try {
+      await downloadFullBackup();
+      onToast('全库 JSON 备份已导出');
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '全库备份导出失败，请检查网络后重试');
+    } finally {
+      setBackingUp(false);
+    }
+  }
+
+  async function handleSelectBackupFile(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    try {
+      const rawText = await file.text();
+      const parsed: unknown = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        onToast('备份文件格式无效：需为全库 JSON 对象');
+        return;
+      }
+      const obj = parsed as Record<string, unknown>;
+      const dataNode = (obj.data && typeof obj.data === 'object' && !Array.isArray(obj.data))
+        ? obj.data as Record<string, unknown>
+        : obj;
+      const countOf = (key: string) => Array.isArray(dataNode[key]) ? (dataNode[key] as unknown[]).length : 0;
+      const parts: string[] = [];
+      const txCount = countOf('transactions');
+      const reimbCount = countOf('reimbursePayouts') || countOf('reimburse_payouts');
+      const debtCount = countOf('debtRecords') || countOf('debt_records');
+      const ruleCount = countOf('merchantRules') || countOf('merchant_rules');
+      if (txCount > 0) parts.push(`流水 ${txCount} 笔`);
+      if (reimbCount > 0) parts.push(`报销到账 ${reimbCount} 笔`);
+      if (debtCount > 0) parts.push(`借还 ${debtCount} 笔`);
+      if (ruleCount > 0) parts.push(`规则 ${ruleCount} 条`);
+      setPendingBackup({
+        fileName: file.name,
+        payload: parsed,
+        summaryText: parts.length ? parts.join(' · ') : '已读取 JSON 备份内容',
+      });
+      setLastImportSummary('');
+    } catch {
+      onToast('无法解析 JSON 文件，请确认选择的是有效的全库备份文件');
+    }
+  }
+
+  async function handleConfirmImport() {
+    if (!pendingBackup || restoring) return;
+    setRestoring(true);
+    try {
+      const res = await importFullBackup(pendingBackup.payload);
+      const imp = res.imported;
+      const skip = res.skipped;
+      const totalImported = imp.transactions + imp.reimbursePayouts + imp.debtRecords + imp.merchantRules + imp.settings;
+      const totalSkipped = skip.transactions + skip.reimbursePayouts + skip.debtRecords + skip.merchantRules + skip.settings;
+      const detail = `新增 ${totalImported} 项（流水 ${imp.transactions}、报销 ${imp.reimbursePayouts}、借还 ${imp.debtRecords}、规则 ${imp.merchantRules}、设置 ${imp.settings}），跳过重复 ${totalSkipped} 项`;
+      setLastImportSummary(detail);
+      setPendingBackup(null);
+      setRetry(n => n + 1);
+      onToast(`全库导入完成：新增 ${totalImported} 项，跳过重复 ${totalSkipped} 项`);
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '导入失败，请检查备份格式或网络后重试');
+    } finally {
+      setRestoring(false);
     }
   }
 
@@ -332,6 +411,58 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
               onClick={() => setConfirmOfflineId(item.id)}>移除</button>}
           </div>)}
         </div>}
+      </section>
+
+      <section className={panel}>
+        <div className="flex items-start gap-2.5">
+          <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-[var(--accent-soft)] text-accent" aria-hidden="true">
+            <Database size={16} />
+          </span>
+          <div className="min-w-0 space-y-0.5">
+            <h3 className="font-sans text-sm font-semibold">全库备份与恢复（JSON）</h3>
+            <p className="text-xs leading-relaxed text-muted">
+              完整打包流水、报销池、借还账本、商户规则与设置；恢复默认幂等合并，不覆盖已有记录。
+            </p>
+          </div>
+        </div>
+
+        <input ref={backupInputRef} type="file" accept=".json,application/json" className="sr-only"
+          aria-label="选择全库 JSON 备份文件" onChange={e => void handleSelectBackupFile(e)} />
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <button type="button" className="btn-secondary inline-flex items-center justify-center gap-1.5 !py-2.5 text-xs font-semibold"
+            disabled={!isOnline || backingUp || restoring} onClick={() => void handleExportBackup()}>
+            <Download size={14} aria-hidden="true" />
+            <span>{backingUp ? '导出中…' : '导出全库 JSON'}</span>
+          </button>
+          <button type="button" className="btn-primary inline-flex items-center justify-center gap-1.5 !py-2.5 text-xs font-semibold"
+            disabled={!isOnline || backingUp || restoring} onClick={() => backupInputRef.current?.click()}>
+            <Upload size={14} aria-hidden="true" />
+            <span>{restoring ? '导入中…' : '选择 JSON 导入'}</span>
+          </button>
+        </div>
+
+        {!isOnline && <p className="text-xs text-muted">离线模式下暂不可导出或恢复云端全库备份。</p>}
+
+        {pendingBackup && <div className="inset-surface space-y-2.5 border border-accent/35 p-3 text-xs">
+          <div className="space-y-0.5">
+            <strong className="block truncate font-semibold text-ink">待导入：{pendingBackup.fileName}</strong>
+            <p className="text-muted">{pendingBackup.summaryText}</p>
+          </div>
+          <div className="flex items-center justify-end gap-2">
+            <button type="button" disabled={restoring} className="btn-secondary !py-1.5 text-xs"
+              onClick={() => setPendingBackup(null)}>取消</button>
+            <button type="button" disabled={restoring} className="btn-primary !py-1.5 text-xs"
+              onClick={() => void handleConfirmImport()}>
+              {restoring ? '合并导入中…' : '确认合并导入'}
+            </button>
+          </div>
+        </div>}
+
+        {lastImportSummary && <p role="status" aria-live="polite"
+          className="rounded-xl border border-[var(--positive)]/30 bg-[var(--positive-soft)] px-3 py-2 text-xs font-medium text-[var(--positive)]">
+          {lastImportSummary}
+        </p>}
       </section>
 
       <section className={panel}>

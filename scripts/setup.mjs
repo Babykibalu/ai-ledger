@@ -15,7 +15,9 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const EXAMPLE_CFG = path.join(ROOT, 'wrangler.example.jsonc');
 const LIVE_CFG = path.join(ROOT, 'wrangler.jsonc');
+const DEV_VARS = path.join(ROOT, '.dev.vars');
 const PLACEHOLDER_ID = '00000000-0000-0000-0000-000000000000';
+const PLACEHOLDER_TOKEN = 'dev-shortcut-token-change-me-32ch';
 const DB_NAME = 'ai-ledger-db';
 const IS_WIN = process.platform === 'win32';
 const BASE_ENV = { ...process.env, WRANGLER_HIDE_BANNER: 'true' };
@@ -66,6 +68,56 @@ function replaceDatabaseId(text, newId) {
 function extractWorkersUrl(text) {
   const m = text.match(/https:\/\/[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev/i);
   return m ? m[0] : '';
+}
+
+function readDevVars(filePath) {
+  const vars = {};
+  if (!fs.existsSync(filePath)) return vars;
+  const content = fs.readFileSync(filePath, 'utf8');
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const eq = line.indexOf('=');
+    if (eq <= 0) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    if (key) vars[key] = val;
+  }
+  return vars;
+}
+
+function listRemoteSecretNames() {
+  const names = new Set();
+  const res = runCapture('npx', ['wrangler', 'secret', 'list', '--format', 'json']);
+  if (res.status === 0) {
+    try {
+      const parsed = JSON.parse(res.stdout.trim());
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item.name === 'string') names.add(item.name);
+        }
+        return names;
+      }
+    } catch {
+      // fallback to plain text parse
+    }
+  }
+  const fallback = runCapture('npx', ['wrangler', 'secret', 'list']);
+  if (fallback.status === 0) {
+    for (const key of ['APP_ACCESS_PIN', 'API_BEARER_TOKEN', 'GEMINI_API_KEY', 'OPENAI_API_KEY']) {
+      if (new RegExp(`\\b${key}\\b`).test(fallback.combined)) names.add(key);
+    }
+  }
+  return names;
+}
+
+function maskSecret(val, head = 2, tail = 2) {
+  if (!val) return '';
+  if (val.length <= head + tail) return '*'.repeat(val.length);
+  return `${val.slice(0, head)}***${val.slice(-tail)}`;
 }
 
 async function main() {
@@ -164,47 +216,137 @@ async function main() {
       throw new Error('构建或部署失败，请检查上方报错。');
     }
 
-    // 6. 配置加密密钥（PIN / Token / 可选 AI Key）
+    // 6. 配置加密密钥（幂等化：检测 .dev.vars 与云端已有 Secrets，默认保留不覆写）
     console.log('\n[5/5] 配置你的私人密钥（仅加密存入 Cloudflare Secrets，不落盘到代码）');
-    let pin = '';
-    while (true) {
-      const ans = (await rl.question('👉 请输入 6 位数字网页解锁 PIN（直接回车将随机生成）: ')).trim();
-      if (!ans) {
-        pin = randomPin();
-        console.log(`   已随机生成 PIN：${pin}`);
-        break;
+    const devVars = readDevVars(DEV_VARS);
+    const remoteSecrets = listRemoteSecretNames();
+    const devPin = /^\d{6}$/.test(devVars.APP_ACCESS_PIN ?? '') ? devVars.APP_ACCESS_PIN : '';
+    const rawDevToken = (devVars.API_BEARER_TOKEN ?? '').trim();
+    const devToken = rawDevToken && rawDevToken !== PLACEHOLDER_TOKEN ? rawDevToken : '';
+    const devGemini = (devVars.GEMINI_API_KEY ?? '').trim();
+
+    const hasRemotePin = remoteSecrets.has('APP_ACCESS_PIN');
+    const hasRemoteToken = remoteSecrets.has('API_BEARER_TOKEN');
+    const hasRemoteGemini = remoteSecrets.has('GEMINI_API_KEY');
+
+    const secretsToUpload = {};
+    let pinDisplay = '';
+    let tokenDisplay = '';
+    let geminiStatus = '';
+
+    // 6.1 APP_ACCESS_PIN
+    if (devPin || hasRemotePin) {
+      const srcHint = devPin
+        ? `.dev.vars（${maskSecret(devPin, 1, 1)}）${hasRemotePin ? '且云端已配置' : ''}`
+        : '云端已配置';
+      console.log(`✅ 检测到已有 APP_ACCESS_PIN（${srcHint}），默认保留不覆写。`);
+      while (true) {
+        const ans = (await rl.question('👉 直接回车保留现有 PIN（或输入新的 6 位数字覆盖）: ')).trim();
+        if (!ans) {
+          if (hasRemotePin) {
+            pinDisplay = '沿用已有 PIN（未覆写）';
+          } else {
+            secretsToUpload.APP_ACCESS_PIN = devPin;
+            pinDisplay = `${devPin}（沿用 .dev.vars）`;
+          }
+          break;
+        }
+        if (/^\d{6}$/.test(ans)) {
+          secretsToUpload.APP_ACCESS_PIN = ans;
+          pinDisplay = ans;
+          break;
+        }
+        console.log('   ❌ PIN 必须是 6 位纯数字，请重新输入。');
       }
-      if (/^\d{6}$/.test(ans)) {
-        pin = ans;
-        break;
+    } else {
+      while (true) {
+        const ans = (await rl.question('👉 请输入 6 位数字网页解锁 PIN（直接回车将随机生成）: ')).trim();
+        if (!ans) {
+          const pin = randomPin();
+          secretsToUpload.APP_ACCESS_PIN = pin;
+          pinDisplay = pin;
+          console.log(`   已随机生成 PIN：${pin}`);
+          break;
+        }
+        if (/^\d{6}$/.test(ans)) {
+          secretsToUpload.APP_ACCESS_PIN = ans;
+          pinDisplay = ans;
+          break;
+        }
+        console.log('   ❌ PIN 必须是 6 位纯数字，请重新输入。');
       }
-      console.log('   ❌ PIN 必须是 6 位纯数字，请重新输入。');
     }
 
-    const token = randomToken();
-    console.log(`✅ 已生成 32 位随机快捷指令 Token：${token}`);
+    // 6.2 API_BEARER_TOKEN
+    if (devToken || hasRemoteToken) {
+      const srcHint = devToken
+        ? `.dev.vars（${maskSecret(devToken, 4, 4)}）${hasRemoteToken ? '且云端已配置' : ''}`
+        : '云端已配置';
+      console.log(`✅ 检测到已有快捷指令 Token（${srcHint}），默认保留不覆写，防止冲断现有 iPhone 快捷指令。`);
+      const ans = (await rl.question('👉 直接回车保留现有 Token（输入 reset 重新生成新 Token）: ')).trim();
+      if (/^reset$/i.test(ans)) {
+        const token = randomToken();
+        secretsToUpload.API_BEARER_TOKEN = token;
+        tokenDisplay = `Bearer ${token}`;
+        console.log(`✅ 已重新生成 32 位快捷指令 Token：${token}`);
+      } else if (hasRemoteToken) {
+        tokenDisplay = '沿用已有 Token（未覆写，快捷指令无需修改）';
+      } else {
+        secretsToUpload.API_BEARER_TOKEN = devToken;
+        tokenDisplay = `Bearer ${devToken}（沿用 .dev.vars）`;
+      }
+    } else {
+      const token = randomToken();
+      secretsToUpload.API_BEARER_TOKEN = token;
+      tokenDisplay = `Bearer ${token}`;
+      console.log(`✅ 已生成 32 位随机快捷指令 Token：${token}`);
+    }
 
+    // 6.3 可选 GEMINI_API_KEY
     console.log('\n（可选）如果你有 Google Gemini API Key，可以直接填上去开启云端 AI 解析；');
     console.log('免费领取地址：https://aistudio.google.com/api-keys （没有可直接回车跳过，内置本地规则照常可用）');
-    const geminiKey = (await rl.question('👉 请输入 GEMINI_API_KEY（可留空回车跳过）: ')).trim();
-
-    const secrets = {
-      APP_ACCESS_PIN: pin,
-      API_BEARER_TOKEN: token,
-      ...(geminiKey ? { GEMINI_API_KEY: geminiKey } : {}),
-    };
-    const tmpFile = path.join(os.tmpdir(), `ai-ledger-secrets-${Date.now()}-${process.pid}.json`);
-    try {
-      fs.writeFileSync(tmpFile, JSON.stringify(secrets), 'utf8');
-      const secRes = runCapture('npx', ['wrangler', 'secret', 'bulk', tmpFile]);
-      if (secRes.status !== 0) {
-        console.error(secRes.combined);
-        throw new Error('写入 Cloudflare Secrets 失败。');
+    if (hasRemoteGemini) {
+      const ans = (await rl.question('👉 云端已配置 GEMINI_API_KEY，直接回车保留（或粘贴新 Key 覆盖）: ')).trim();
+      if (ans) {
+        secretsToUpload.GEMINI_API_KEY = ans;
+        geminiStatus = '已更新 Gemini API Key';
+      } else {
+        geminiStatus = '沿用云端已有 Gemini API Key';
       }
-    } finally {
-      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } else if (devGemini) {
+      const ans = (await rl.question(`👉 检测到 .dev.vars 有 GEMINI_API_KEY（${maskSecret(devGemini, 4, 4)}），回车复用（输入 skip 跳过或粘贴新 Key）: `)).trim();
+      if (/^skip$/i.test(ans)) {
+        geminiStatus = '未配置（使用内置本地规则，随时可运行 npx wrangler secret put GEMINI_API_KEY 补配）';
+      } else {
+        secretsToUpload.GEMINI_API_KEY = ans || devGemini;
+        geminiStatus = '已启用 Gemini';
+      }
+    } else {
+      const geminiKey = (await rl.question('👉 请输入 GEMINI_API_KEY（可留空回车跳过）: ')).trim();
+      if (geminiKey) {
+        secretsToUpload.GEMINI_API_KEY = geminiKey;
+        geminiStatus = '已启用 Gemini';
+      } else {
+        geminiStatus = '未配置（使用内置本地规则，随时可运行 npx wrangler secret put GEMINI_API_KEY 补配）';
+      }
     }
-    console.log('✅ 所有密钥已安全写入 Cloudflare Secrets');
+
+    if (Object.keys(secretsToUpload).length > 0) {
+      const tmpFile = path.join(os.tmpdir(), `ai-ledger-secrets-${Date.now()}-${process.pid}.json`);
+      try {
+        fs.writeFileSync(tmpFile, JSON.stringify(secretsToUpload), 'utf8');
+        const secRes = runCapture('npx', ['wrangler', 'secret', 'bulk', tmpFile]);
+        if (secRes.status !== 0) {
+          console.error(secRes.combined);
+          throw new Error('写入 Cloudflare Secrets 失败。');
+        }
+      } finally {
+        if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+      }
+      console.log(`✅ 已安全写入 Cloudflare Secrets（${Object.keys(secretsToUpload).join(', ')}）`);
+    } else {
+      console.log('✅ 已有密钥全部保留未覆写，现有网页登录与快捷指令不受影响。');
+    }
 
     // 7. 输出最终使用信息
     const finalSite = siteUrl || 'https://ai-ledger.<你的子域>.workers.dev';
@@ -212,10 +354,10 @@ async function main() {
     console.log('  🎉 部署完成！请妥善保存以下私人信息：');
     console.log('=================================================');
     console.log(`  网页访问地址 : ${finalSite}`);
-    console.log(`  网页解锁 PIN : ${pin}`);
+    console.log(`  网页解锁 PIN : ${pinDisplay}`);
     console.log(`  快捷指令网址 : ${finalSite}/api/ingest`);
-    console.log(`  快捷指令标头 : Bearer ${token}`);
-    console.log(`  AI 云端解析  : ${geminiKey ? '已启用 Gemini' : '未配置（使用内置本地规则，随时可运行 npx wrangler secret put GEMINI_API_KEY 补配）'}`);
+    console.log(`  快捷指令标头 : ${tokenDisplay}`);
+    console.log(`  AI 云端解析  : ${geminiStatus}`);
     console.log('=================================================');
     console.log('\n📱 下一步（iPhone 30 秒搞定自动记账）：');
     console.log('  1. iPhone Safari 打开上面的「网页访问地址」，输入 PIN 解锁，点「分享 -> 添加到主屏幕」。');

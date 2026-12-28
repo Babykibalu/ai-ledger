@@ -5,6 +5,8 @@ import type { SubscriptionAlert } from '../../shared/types';
 import { normalizeMerchantKey } from '../ai/sanitize';
 import { DAY_MS, toShanghaiIso } from '../utils/time';
 
+export const SUBSCRIPTION_LOOKBACK_DAYS = 800;
+
 export interface ChargeLike {
   merchant: string;
   amountCents: number;

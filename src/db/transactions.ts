@@ -262,6 +262,44 @@ export async function expensesSince(db: D1Database, since: string): Promise<Tran
   return results.map(rowToDTO);
 }
 
+export interface RecurringExpenseCandidate {
+  merchant: string;
+  amountCents: number;
+  occurredAt: string;
+  type: TransactionType;
+}
+
+/** 仅拉取近 since 起出现 >=2 次的商户的支出精简列，供订阅检测使用，避免全量扫表 */
+export async function recurringExpenseCandidatesSince(
+  db: D1Database,
+  since: string,
+): Promise<RecurringExpenseCandidate[]> {
+  const { results } = await db
+    .prepare(
+      `SELECT merchant, amount_cents, occurred_at, type
+       FROM transactions
+       WHERE type = 'expense'
+         AND occurred_at >= ?1
+         AND amount_cents > 0
+         AND LOWER(TRIM(merchant)) IN (
+           SELECT LOWER(TRIM(merchant))
+           FROM transactions
+           WHERE type = 'expense' AND occurred_at >= ?1 AND amount_cents > 0
+           GROUP BY LOWER(TRIM(merchant))
+           HAVING COUNT(*) >= 2
+         )
+       ORDER BY occurred_at ASC`,
+    )
+    .bind(since)
+    .all<{ merchant: string; amount_cents: number; occurred_at: string; type: TransactionType }>();
+  return results.map((r) => ({
+    merchant: r.merchant,
+    amountCents: Number(r.amount_cents),
+    occurredAt: r.occurred_at,
+    type: r.type,
+  }));
+}
+
 export interface MonthAggregates {
   expenseCents: number;
   incomeCents: number;
@@ -651,5 +689,13 @@ export async function dailyInRange(
 
 export async function needsReviewCount(db: D1Database): Promise<number> {
   const r = await db.prepare('SELECT COUNT(*) AS n FROM transactions WHERE needs_review = 1').first<{ n: number }>();
+  return Number(r?.n ?? 0);
+}
+
+/** 全账本尚未标记结清的可报销支出笔数（利用 idx_transactions_reimbursable 索引） */
+export async function unsettledReimburseCount(db: D1Database): Promise<number> {
+  const r = await db
+    .prepare("SELECT COUNT(*) AS n FROM transactions WHERE type = 'expense' AND is_reimbursable = 1 AND reimburse_settled = 0")
+    .first<{ n: number }>();
   return Number(r?.n ?? 0);
 }

@@ -61,6 +61,34 @@ function formatClock(iso: string): string {
   return match ? match[1]! : '';
 }
 
+function LedgerListSkeleton({ groups = 2 }: { groups?: number }) {
+  const rowCounts = groups === 1 ? [2] : [3, 2];
+  return <div role="status" aria-label="正在加载流水" className="space-y-4">
+    <span className="sr-only">正在加载流水…</span>
+    {rowCounts.map((count, gIdx) => <div key={gIdx} className="space-y-1.5">
+      <div className="flex items-center justify-between px-1.5">
+        <div className="skeleton h-3.5 w-16 rounded-md" />
+        <div className="skeleton h-3 w-20 rounded-md" />
+      </div>
+      <div className="card ledger-divider !p-0 overflow-hidden">
+        {Array.from({ length: count }, (_, rIdx) => (
+          <div key={rIdx} className="flex items-center gap-3 px-4 py-3">
+            <div className="skeleton size-10 shrink-0 rounded-2xl" />
+            <div className="min-w-0 flex-1 space-y-2">
+              <div className="skeleton h-3.5 rounded-md" style={{ width: rIdx % 2 === 0 ? '54%' : '42%' }} />
+              <div className="skeleton h-3 rounded-md" style={{ width: rIdx % 2 === 0 ? '36%' : '48%' }} />
+            </div>
+            <div className="flex shrink-0 flex-col items-end space-y-1.5">
+              <div className="skeleton h-4 w-16 rounded-md" />
+              <div className="skeleton h-2.5 w-9 rounded-md" />
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>)}
+  </div>;
+}
+
 export function LedgerPage(props: LedgerPageProps) {
   const { month, onMonthChange, customCategories, budgetCents: budget, offlineQueue,
     isOnline, syncing, excludeReimbursable, onExcludeReimbursableChange,
@@ -348,8 +376,10 @@ export function LedgerPage(props: LedgerPageProps) {
             </button>
           </div>
           {summary ? <MoneyDisplay cents={expense} className="text-[38px] font-bold leading-none sm:text-[42px]" />
-            : <strong className="num-display block text-[38px] font-bold leading-none">—</strong>}
-          <p className="text-xs" style={{ color: 'var(--statement-sub)' }}>
+            : isOnline
+              ? <div className="skeleton h-10 w-44 rounded-xl" aria-hidden="true" />
+              : <strong className="num-display block text-[38px] font-bold leading-none">—</strong>}
+          {!summary && isOnline ? <div className="skeleton h-3.5 w-48 rounded-md" aria-hidden="true" /> : <p className="text-xs" style={{ color: 'var(--statement-sub)' }}>
             {budget > 0
               ? overBudget
                 ? `月预算 ${money(budget)}，已超支 ${show(expense - budget)}`
@@ -358,7 +388,7 @@ export function LedgerPage(props: LedgerPageProps) {
             {excludeReimbursable && (summary?.reimbursableExpenseCents ?? 0) > 0
               ? ` · 不含可报销 ${money(summary!.reimbursableExpenseCents)}`
               : ''}
-          </p>
+          </p>}
         </div>
 
         {budget > 0 && <BudgetRing ratio={budgetRatio} over={overBudget} size={76} />}
@@ -372,7 +402,9 @@ export function LedgerPage(props: LedgerPageProps) {
           ['结余', summary?.balanceCents ?? 0],
         ].map(([label, value]) => <div key={String(label)} className="min-w-0">
           <small className="block text-[11px]" style={{ color: 'var(--statement-sub)' }}>{label}</small>
-          <b className="num-inline mt-0.5 block truncate text-xs font-semibold sm:text-[13px]">{show(Number(value))}</b>
+          {!summary && isOnline
+            ? <div className="skeleton mt-1.5 h-3.5 w-14 rounded-md" aria-hidden="true" />
+            : <b className="num-inline mt-0.5 block truncate text-xs font-semibold sm:text-[13px]">{show(Number(value))}</b>}
         </div>)}
       </div>
     </section>
@@ -766,7 +798,7 @@ export function LedgerPage(props: LedgerPageProps) {
       })}
     </div>
 
-    {busy ? <p role="status" className="py-6 text-center text-xs text-muted">正在加载流水…</p>
+    {busy ? <LedgerListSkeleton groups={items.length > 0 ? 1 : 2} />
       : failed ? <div className="card space-y-3 text-center">
         <p className="text-muted">流水列表未能加载</p>
         <button type="button" className="btn-secondary" onClick={() => load(items.length, version.current)}>

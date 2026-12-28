@@ -418,6 +418,42 @@ export interface ListTransactionsResponse {
   total: number;
 }
 
+/** 全库 JSON 备份中的设置项 */
+export interface BackupSettingEntry {
+  key: string;
+  value: string;
+  updatedAt?: string;
+}
+
+/** GET /api/backup 导出结构（v1） */
+export interface FullBackupPayload {
+  format: 'ai-ledger-backup';
+  version: 1;
+  exportedAt: string;
+  data: {
+    transactions: TransactionDTO[];
+    reimbursePayouts: ReimbursePayoutDTO[];
+    debtRecords: DebtRecordDTO[];
+    merchantRules: MerchantRuleDTO[];
+    settings: BackupSettingEntry[];
+  };
+}
+
+export interface BackupImportCounts {
+  transactions: number;
+  reimbursePayouts: number;
+  debtRecords: number;
+  merchantRules: number;
+  settings: number;
+}
+
+/** POST /api/backup/import 返回结构 */
+export interface BackupImportResponse {
+  ok: true;
+  imported: BackupImportCounts;
+  skipped: BackupImportCounts;
+}
+
 /** 统一错误响应 */
 export interface ApiError {
   ok: false;
