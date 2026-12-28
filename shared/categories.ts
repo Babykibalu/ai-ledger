@@ -13,7 +13,7 @@ export interface CategoryDef {
 
 export const EXPENSE_CATEGORIES: readonly CategoryDef[] = [
   { id: 'food', name: '餐饮美食', icon: '🍜', color: '#FF9500', kind: 'expense', subcategories: ['早餐', '午餐', '晚餐', '外卖', '咖啡奶茶', '水果零食', '买菜', '聚餐'] },
-  { id: 'transport', name: '交通出行', icon: '🚇', color: '#007AFF', kind: 'expense', subcategories: ['通勤', '地铁', '公交', '大巴客车', '打车', '共享单车', '加油', '停车', '火车高铁', '机票'] },
+  { id: 'transport', name: '交通出行', icon: '🚇', color: '#007AFF', kind: 'expense', subcategories: ['通勤', '地铁', '公交', '大巴客车', '打车', '共享单车', '电瓶车充电', '加油', '停车', '火车高铁', '机票'] },
   { id: 'ai', name: 'AI 支出', icon: '🤖', color: '#6366F1', kind: 'expense', subcategories: ['ChatGPT / OpenAI', 'Claude', 'Gemini', 'API 充值', 'AI 编程工具', '其他 AI'] },
   { id: 'clothing', name: '衣物服饰', icon: '👕', color: '#EC4899', kind: 'expense', subcategories: ['上衣外套', '裤子裙装', '鞋靴', '箱包配饰', '内衣家居服', '洗护干洗'] },
   { id: 'shopping', name: '购物日用', icon: '🛍️', color: '#FF2D55', kind: 'expense', subcategories: ['日用品', '数码电器', '美妆护肤', '家居家电', '网购'] },

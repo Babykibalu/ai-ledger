@@ -5,7 +5,7 @@
 ## [Unreleased]（待发布改动，基线：`v0.3.0`）
 
 ### 优化
-- **交通出行新增「大巴客车」细项**（[shared/categories.ts](shared/categories.ts)、[src/ai/classify.ts](src/ai/classify.ts)、[web/src/utils/icons.ts](web/src/utils/icons.ts)）：支持手动记账一键点选「大巴客车」，AI 规则与图标匹配同步支持大巴、客车、客运、汽车票、机场大巴等关键词；Service Worker 升级至 `v11`。
+- **交通出行新增「大巴客车」与「电瓶车充电」细项**（[shared/categories.ts](shared/categories.ts)、[src/ai/classify.ts](src/ai/classify.ts)、[web/src/utils/icons.ts](web/src/utils/icons.ts)）：支持手动记账一键点选「大巴客车」「电瓶车充电」，AI 规则与图标匹配同步支持大巴、客车、客运、汽车票、机场大巴以及电瓶车/电动车充电、驴充充、云易充、铁塔换电等关键词（配 `🚌` / `🔋` 图标）；Service Worker 升级至 `v12`。
 
 ---
 
