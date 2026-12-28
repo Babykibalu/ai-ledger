@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AppSettings, AuthStatusResponse, TransactionDTO } from '@shared/types';
+import type { AppSettings, AssistantLink, AuthStatusResponse, TransactionDTO } from '@shared/types';
 import {
   ApiRequestError,
   DEFAULT_OFFLINE_SETTINGS,
@@ -155,6 +155,8 @@ function Dashboard(props: Pick<SettingsPageProps,
   const [month, setMonth] = useState(initial.month);
   const [excludeReimbursable, setExcludeReimbursable] = useState<boolean>(() => loadExcludeReimbursable());
   const [paymentFilter, setPaymentFilter] = useState('');
+  const [categoryFilter, setCategoryFilter] = useState('');
+  const [searchFilter, setSearchFilter] = useState('');
   const [refreshKey, setRefreshKey] = useState(0);
   const [quickAddOpen, setQuickAddOpen] = useState(false);
   const [editingTx, setEditingTx] = useState<TransactionDTO>();
@@ -168,6 +170,15 @@ function Dashboard(props: Pick<SettingsPageProps,
   }, []);
   const handleInspectPayment = useCallback((payment: string) => {
     setPaymentFilter(payment);
+    setCategoryFilter('');
+    setSearchFilter('');
+    setTab('ledger');
+  }, []);
+  const handleNavigateToLedger = useCallback((link: AssistantLink) => {
+    if (link.month && MONTH_RE.test(link.month)) setMonth(link.month);
+    setPaymentFilter('');
+    setCategoryFilter(link.category ?? '');
+    setSearchFilter(link.search ?? '');
     setTab('ledger');
   }, []);
 
@@ -253,13 +264,15 @@ function Dashboard(props: Pick<SettingsPageProps,
         budgetCents={monthlyBudgetCents} refreshKey={refreshKey} onDataChanged={refresh}
         excludeReimbursable={excludeReimbursable} onExcludeReimbursableChange={handleExcludeReimbursableChange}
         paymentFilter={paymentFilter} onClearPaymentFilter={() => setPaymentFilter('')}
+        categoryFilter={categoryFilter} onClearCategoryFilter={() => setCategoryFilter('')}
+        searchFilter={searchFilter} onClearSearchFilter={() => setSearchFilter('')}
         onOpenQuickAdd={() => setQuickAddOpen(true)} onSelectTransaction={setEditingTx} />}
       {tab === 'stats' && <StatsPage {...common} customCategories={customCategories} refreshKey={refreshKey}
         excludeReimbursable={excludeReimbursable} onExcludeReimbursableChange={handleExcludeReimbursableChange}
         onInspectPayment={handleInspectPayment} onSelectTransaction={setEditingTx} />}
-      {tab === 'assistant' && <AssistantPage {...common} />}
+      {tab === 'assistant' && <AssistantPage {...common} onNavigateToLedger={handleNavigateToLedger} />}
       {tab === 'settings' && <SettingsPage {...props} {...queueProps}
-        onRemoveOfflineItem={offline.removeItem} onToast={setToast} />}
+        onDataChanged={refresh} onRemoveOfflineItem={offline.removeItem} onToast={setToast} />}
     </main>
     <BottomNav active={tab} onChange={setTab} onOpenQuickAdd={() => setQuickAddOpen(true)}
       reviewCount={reviewCount} offlineCount={offline.queue.length} />

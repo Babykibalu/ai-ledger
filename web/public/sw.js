@@ -1,5 +1,5 @@
 const PREFIX = 'ai-ledger-shell-';
-const VERSION = PREFIX + 'v13';
+const VERSION = PREFIX + 'v14';
 // 注意：Cloudflare Workers 静态资源会把 /index.html 307 重定向到 /，因此外壳只缓存 /
 const SHELL = ['/', '/offline.html', '/manifest.webmanifest', '/icon.svg', '/icon-180.png', '/icon-512.png'];
 const BG_TIMEOUT_MS = 5000;
@@ -134,7 +134,7 @@ self.addEventListener('fetch', event => {
   const { request } = event;
   if (request.method !== 'GET' || request.headers.has('Authorization')) return;
   const { origin, pathname, search } = new URL(request.url);
-  // 严禁缓存 /api/* 与 /health
+  // 严禁缓存 /api/*（含 SSE /api/assistant/chat/stream 与 /api/import/*）及 /health
   if (origin !== self.location.origin || /^\/(api|health)(\/|$)/i.test(pathname)) return;
 
   const navigation = request.mode === 'navigate';

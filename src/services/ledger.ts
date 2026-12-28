@@ -16,7 +16,15 @@ import { HttpError } from '../utils/http';
 import { nowIso } from '../utils/time';
 
 export const TX_TYPES: readonly TransactionType[] = ['expense', 'income', 'transfer', 'refund'];
-export const TX_SOURCES: readonly TransactionSource[] = ['shortcut_ocr', 'shortcut_applepay', 'shortcut_voice', 'manual', 'offline_sync'];
+export const TX_SOURCES: readonly TransactionSource[] = [
+  'shortcut_ocr',
+  'shortcut_applepay',
+  'shortcut_voice',
+  'manual',
+  'offline_sync',
+  'csv_import',
+  'web_ai',
+];
 
 const UUIDISH_RE = /^[A-Za-z0-9_-]{8,64}$/;
 const REIMB_HINT_RE = /可报销|待报销|要报销|走报销|公司垫付|公费|报销/;

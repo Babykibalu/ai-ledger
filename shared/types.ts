@@ -11,7 +11,9 @@ export type TransactionSource =
   | 'shortcut_applepay'
   | 'shortcut_voice'
   | 'manual'
-  | 'offline_sync';
+  | 'offline_sync'
+  | 'csv_import'
+  | 'web_ai';
 export type AIProviderId = 'auto' | 'gemini' | 'openai' | 'fallback';
 
 /** 交易记录（API 返回形态；布尔值已由数据库 0/1 转换） */
@@ -67,10 +69,14 @@ export interface CreateTransactionInput {
 
 export type UpdateTransactionInput = Partial<Omit<CreateTransactionInput, 'id'>>;
 
-/** 快捷指令入口：POST /api/ingest */
+/** 快捷指令 / Web 多模态入口：POST /api/ingest */
 export interface IngestRequest {
-  /** OCR 全文 / Apple Pay 通知文本 / 语音转写文本 */
-  text: string;
+  /** OCR 全文 / Apple Pay 通知文本 / 语音转写文本（传 imageBase64 时可为空） */
+  text?: string;
+  /** 压缩后的图片纯 Base64（不含 data: 前缀） */
+  imageBase64?: string;
+  /** 图片 MIME 类型，如 image/jpeg、image/png、image/webp */
+  imageMimeType?: string;
   source?: TransactionSource;
   /** 快捷指令触发时间，缺省取服务器当前时间 */
   capturedAt?: string;
@@ -342,10 +348,66 @@ export interface AssistantChatRequest {
   history?: Array<{ role: 'user' | 'assistant'; content: string }>;
 }
 
+export interface AssistantLink {
+  label: string;
+  month?: string;
+  category?: string;
+  search?: string;
+}
+
 export interface AssistantChatResponse {
   reply: string;
   provider: AIProviderId;
-  aiRemaining?: number;
+  aiRemaining: number;
+  links?: AssistantLink[];
+}
+
+/** DELETE /api/transactions/latest 返回结构 */
+export interface UndoLatestResponse {
+  ok: true;
+  deleted: TransactionDTO;
+  summary: string;
+}
+
+export type BillImportPlatform = 'wechat' | 'alipay';
+
+export interface BillImportRawRow {
+  occurredAt: string;
+  type: TransactionType;
+  amountCents: number;
+  merchant: string;
+  payment: string;
+  remark?: string;
+  rawCategory?: string;
+  platform: BillImportPlatform;
+}
+
+export interface BillImportPreviewRow extends BillImportRawRow {
+  rowIndex: number;
+  category: string;
+  subcategory: string;
+  isDuplicate: boolean;
+  duplicateReason?: string;
+  ruleMatched?: boolean;
+  dedupKey: string;
+}
+
+export interface BillImportParseResponse {
+  items: BillImportPreviewRow[];
+  provider: AIProviderId;
+  aiRemaining: number;
+  stats: {
+    total: number;
+    duplicateCount: number;
+    ruleMatchedCount: number;
+    aiClassifiedCount: number;
+  };
+}
+
+export interface BillImportCommitResponse {
+  ok: true;
+  imported: number;
+  skipped: number;
 }
 
 export interface MerchantRuleDTO {

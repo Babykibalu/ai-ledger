@@ -1,5 +1,10 @@
 import { Hono } from 'hono';
-import type { IngestItemResult, ListTransactionsResponse, TransactionType } from '../../shared/types';
+import type {
+  IngestItemResult,
+  ListTransactionsResponse,
+  TransactionType,
+  UndoLatestResponse,
+} from '../../shared/types';
 import { upsertRule } from '../db/rules';
 import { getSettings } from '../db/settings';
 import {
@@ -7,13 +12,66 @@ import {
   getTransaction,
   insertTransaction,
   listTransactions,
+  rowToDTO,
   updateTransaction,
+  type TransactionRow,
 } from '../db/transactions';
 import type { AppEnv } from '../env';
 import { requireAuth } from '../middleware/auth';
 import { normalizeCreateInput, normalizeUpdateInput, TX_TYPES } from '../services/ledger';
-import { HttpError, apiError, readJsonObject } from '../utils/http';
-import { isValidMonth, isValidYear } from '../utils/time';
+import { HttpError, apiError, formatYuan, readJsonObject } from '../utils/http';
+import { isValidMonth, isValidYear, sqliteToIso } from '../utils/time';
+
+export const DEFAULT_UNDO_WINDOW_MINUTES = 10;
+export const MAX_UNDO_WINDOW_MINUTES = 30;
+
+export function parseUndoWindowMinutes(raw: string | undefined): number {
+  if (raw === undefined || raw === '') return DEFAULT_UNDO_WINDOW_MINUTES;
+  if (!/^\d+$/.test(raw.trim())) {
+    throw new HttpError(400, 'windowMinutes 必须是 1~30 之间的整数', 'INVALID_WINDOW');
+  }
+  const n = Number.parseInt(raw.trim(), 10);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_UNDO_WINDOW_MINUTES) {
+    throw new HttpError(400, 'windowMinutes 必须是 1~30 之间的整数', 'INVALID_WINDOW');
+  }
+  return n;
+}
+
+/** 仅撤销窗口内最新创建的 1 笔账单；无记录或超窗返回 null 与友好原因 */
+export async function undoLatestTransaction(
+  db: D1Database,
+  windowMinutes: number = DEFAULT_UNDO_WINDOW_MINUTES,
+  now: Date = new Date(),
+): Promise<{ ok: true; data: UndoLatestResponse } | { ok: false; code: string; message: string }> {
+  const row = await db
+    .prepare('SELECT * FROM transactions ORDER BY created_at DESC LIMIT 1')
+    .first<TransactionRow>();
+  if (!row) {
+    return { ok: false, code: 'NO_RECENT_TRANSACTION', message: '暂无可撤销的最近账单' };
+  }
+  const createdIso = sqliteToIso(row.created_at);
+  const createdMs = Date.parse(createdIso);
+  if (!Number.isFinite(createdMs) || now.getTime() - createdMs > windowMinutes * 60_000) {
+    return {
+      ok: false,
+      code: 'UNDO_WINDOW_EXPIRED',
+      message: `最近 ${windowMinutes} 分钟内没有可撤销的账单`,
+    };
+  }
+  const deleted = await deleteTransaction(db, row.id);
+  if (!deleted) {
+    return { ok: false, code: 'NO_RECENT_TRANSACTION', message: '最近账单已被删除' };
+  }
+  const dto = rowToDTO(row);
+  return {
+    ok: true,
+    data: {
+      ok: true,
+      deleted: dto,
+      summary: `已撤销：${dto.merchant} ¥${formatYuan(dto.amountCents)}`,
+    },
+  };
+}
 
 export const transactionRoutes = new Hono<AppEnv>();
 
@@ -97,6 +155,13 @@ transactionRoutes.patch('/:id', requireAuth, async (c) => {
     await upsertRule(c.env.DB, updated.merchant, updated.category, updated.subcategory);
   }
   return updated ? c.json(updated) : apiError(c, 404, '账单不存在', 'NOT_FOUND');
+});
+
+transactionRoutes.delete('/latest', requireAuth, async (c) => {
+  const windowMinutes = parseUndoWindowMinutes(c.req.query('windowMinutes'));
+  const result = await undoLatestTransaction(c.env.DB, windowMinutes);
+  if (!result.ok) return apiError(c, 404, result.message, result.code);
+  return c.json(result.data);
 });
 
 transactionRoutes.delete('/:id', requireAuth, async (c) => {

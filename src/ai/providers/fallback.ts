@@ -1,17 +1,23 @@
 /**
  * 离线/无 Key 兜底解析器：纯规则，保证没有任何 API Key 时也能完整体验。
  * - 账单 OCR（微信/支付宝/银行/Apple Pay 通知）：提取实付金额、商户、时间、支付方式
- * - 退款 / 转账还卡 / 收入 / AA 关键词识别
+ * - 退款 / 转账还卡 / 收入 / AA / 报销 / 个人借还关键词识别
  * - 语音一句话多笔拆单：「猫粮120，打车28」
  * - 商户规则（merchant_rules）命中
- * - 本地统计问答
+ * - 本地统计问答（有 D1 时可调用 assistantTools 真查跨月/商户/借还/报销）
  */
-import type { TransactionType } from '../../../shared/types';
+import { DEFAULT_CATEGORIES } from '../../../shared/categories';
+import type { DebtDirection, TransactionType } from '../../../shared/types';
+import {
+  dedupeAssistantLinks,
+  executeAssistantTool,
+  previewToolLabel,
+} from '../assistantTools';
 import { guessCategory } from '../classify';
-import type { AIProvider, ChatContext, ParseContext, ParsedTransaction } from '../interface';
+import type { AIProvider, AssistantLinkItem, ChatContext, ChatResult, ParseContext, ParsedTransaction } from '../interface';
 import { MAX_AMOUNT_CENTS } from '../normalize';
 import { categoryName, formatReimbursePoolText } from '../prompts';
-import { addDaysIso } from '../../utils/time';
+import { addDaysIso, currentYear, shiftMonth } from '../../utils/time';
 import { cleanMerchantName, parseDateTime } from '../sanitize';
 
 // ───────────────────────── 关键词 ─────────────────────────
@@ -23,6 +29,16 @@ const TRANSFER_RE = /信用卡还款|还信用卡|还款|还花呗|还白条|转
 const AA_RE = /(?<![a-z])aa(?![a-z])|aa制|平摊|均摊|分摊|人均|垫付/i;
 const OCR_HINT_RE =
   /支付成功|交易成功|付款成功|商户全称|收款方|支付时间|创建时间|交易时间|实付|付款方式|支付方式|当前状态|账单详情|apple pay|[¥￥]/i;
+
+const NON_PERSONAL_DEBT_RE =
+  /信用卡|花呗|白条|车贷|房贷|贷款|分期|账单|银行|招行|工行|建行|农行|中行|交行|浦发|中信|民生|广发|兴业|平安|光大|借呗|微粒贷|网商|公司|报销|水电|房租/;
+
+const DEBT_SUBCATEGORY: Record<DebtDirection, string> = {
+  lend: '借出',
+  repay: '收到还款',
+  borrow: '借入',
+  return: '归还借款',
+};
 
 // ───────────────────────── 金额 ─────────────────────────
 const EXCLUDE_LINE_RE = /原价|优惠|立减|折扣|满减|券|抵扣|划线|积分|应付|订单金额|商品金额|总价|省了|已省|返现|运费|手续费率/;
@@ -47,8 +63,9 @@ function numbersInLine(line: string, strongCtx: boolean): Array<{ cents: number;
   while ((m = NUM_RE.exec(line))) {
     const [full, sign = '', yen, intPart = '', dec, yuanMark] = m;
     const after = line.slice(m.index + full.length, m.index + full.length + 1);
-    const before = line.slice(Math.max(0, m.index - 1), m.index);
-    if (/[年月日号:：/%折时分秒点]/.test(after) || /[:：/]/.test(before)) continue;
+    const prev2 = line.slice(Math.max(0, m.index - 2), m.index);
+    if (/[年月日号:：/%折时分秒点]/.test(after)) continue;
+    if (!yen && /\d[:：/]$/.test(prev2)) continue;
     if (!yen && !yuanMark && !dec && !strongCtx) continue;
     if (!dec && !yen && intPart.replace(/,/g, '').length >= 6) continue; // 疑似编号
     const cents = Math.round(Number(intPart.replace(/,/g, '') + (dec ?? '')) * 100);
@@ -131,7 +148,8 @@ export function extractMerchant(lines: string[], text: string, amountLine: numbe
     const line = lines[i] ?? '';
     for (const [label, score] of MERCHANT_LABELS) {
       if (line.startsWith(label) && score > best.score) {
-        const v = labelValue(lines, i, label);
+        const rawV = labelValue(lines, i, label);
+        const v = rawV.replace(/\s+(?:实付金额|实付款|实付|支付金额|付款金额|金额|消费|付款)[:：\s¥￥\d].*$/, '').trim();
         if (v) best = { merchant: v, score };
         break;
       }
@@ -178,7 +196,7 @@ const PAYMENT_KEYWORDS = ['花呗', '余额宝', '零钱通', '零钱', '信用�
 
 export function extractPayment(lines: string[], text: string): string {
   for (let i = 0; i < lines.length; i++) {
-    const m = /^(支付方式|付款方式|付款卡|支付卡)/.exec(lines[i] ?? '');
+    const m = /^(支付方式|付款方式|付款卡|支付卡|卡片名称|卡片)/.exec(lines[i] ?? '');
     if (m) {
       const v = labelValue(lines, i, m[1] ?? '')
         .replace(/[(（][^)）]*[)）]/g, '')
@@ -206,6 +224,58 @@ function detectType(text: string, sign: string): TransactionType {
 function aaRemark(text: string): string {
   const m = /(\d+|[两三四五六七八九十])\s*(?:个)?人\s*(?:aa|AA|平摊|均摊|分摊)?/.exec(text);
   return m ? `${m[1]}人AA` : 'AA 待收';
+}
+
+// ───────────────────────── 个人借还识别 ─────────────────────────
+function cleanDebtPerson(raw: string): string {
+  const cleaned = raw
+    .replace(/^(今天|昨天|前天|刚才|刚刚|我|用微信|用支付宝|微信|支付宝)+/, '')
+    .replace(/(那边|那里|那儿|那|的钱|钱|款|了)+$/, '')
+    .trim()
+    .slice(0, 20);
+  if (!cleaned || NON_PERSONAL_DEBT_RE.test(cleaned)) return '';
+  if (/^(我|自己|他|她|它|钱|账|款|借|还)$/.test(cleaned)) return '';
+  return cleaned;
+}
+
+export interface ExplicitDebtMatch {
+  person: string;
+  direction: DebtDirection;
+  amountCents: number;
+  remark: string;
+}
+
+/** 识别单句明确个人借还指令（如“借给小明500”“小红还我200”“向老王借300”“还给张三150”） */
+export function matchExplicitDebt(seg: string): ExplicitDebtMatch | null {
+  const s = seg.trim();
+  if (!s || NON_PERSONAL_DEBT_RE.test(s)) return null;
+  const amt = findVoiceAmount(s);
+  if (!amt) return null;
+
+  const head = s.slice(0, amt.start).trim();
+  const patterns: Array<[DebtDirection, RegExp]> = [
+    ['lend', /(?:借给|借出给|转借给|借出)\s*([^\s，,。！？?!¥￥]{1,16}?)(?:了)?$/],
+    ['lend', /(?:借了)\s*([^\s，,。！？?!¥￥]{1,16})$/],
+    ['repay', /([^\s，,。！？?!¥￥]{1,16}?)\s*(?:还我|还给我|还了我|归还我|把钱还我|还钱给我|还账了?|还款)$/],
+    ['repay', /收到\s*([^\s，,。！？?!¥￥]{1,16}?)\s*(?:还的|还款|归还)$/],
+    ['borrow', /(?:向|找|跟|从)\s*([^\s，,。！？?!¥￥]{1,16}?)\s*借(?:了|入)?$/],
+    ['borrow', /借入\s*([^\s，,。！？?!¥￥]{1,16})$/],
+    ['return', /(?:还给|归还给|归还|还了)\s*([^\s，,。！？?!¥￥]{1,16})$/],
+  ];
+
+  for (const [direction, re] of patterns) {
+    const m = re.exec(head);
+    if (!m?.[1]) continue;
+    const person = cleanDebtPerson(m[1]);
+    if (!person) continue;
+    return {
+      person,
+      direction,
+      amountCents: amt.cents,
+      remark: s.slice(0, 120),
+    };
+  }
+  return null;
 }
 
 // ───────────────────────── OCR 模式 ─────────────────────────
@@ -354,6 +424,25 @@ export function parseVoice(ctx: ParseContext): ParsedTransaction[] {
 }
 
 function buildVoiceItem(ctx: ParseContext, cents: number, desc: string, segText: string, occurredAt: string): ParsedTransaction {
+  const debt = matchExplicitDebt(segText);
+  if (debt) {
+    return {
+      amountCents: debt.amountCents,
+      type: 'transfer',
+      category: 'loan_transfer',
+      subcategory: DEBT_SUBCATEGORY[debt.direction],
+      merchant: debt.person,
+      payment: extractPayment([], segText),
+      occurredAt,
+      remark: debt.remark,
+      confidence: 0.95,
+      isAA: false,
+      isReimbursable: false,
+      debtDirection: debt.direction,
+      debtPerson: debt.person,
+    };
+  }
+
   let type: TransactionType = 'expense';
   if (REFUND_RE.test(segText)) type = 'refund';
   else if (/工资|奖金|报销到账|报销收款|收到报销|报销款|报销入账|收到|收入|到账|红包收/.test(segText)) type = 'income';
@@ -387,9 +476,13 @@ export function isVoiceLike(ctx: ParseContext): boolean {
   return ctx.text.length <= 120 && ctx.text.split('\n').length <= 3;
 }
 
-// ───────────────────────── 本地统计问答 ─────────────────────────
+// ───────────────────────── 本地统计问答 & 增强查账 ─────────────────────────
 function y(cents: number): string {
   return `¥${(cents / 100).toFixed(2)}`;
+}
+
+function fmtYuanNum(v: unknown): string {
+  return `¥${Number(v ?? 0).toFixed(2)}`;
 }
 
 export function localChatReply(ctx: ChatContext): string {
@@ -455,10 +548,220 @@ export function localChatReply(ctx: ChatContext): string {
   return parts.join('\n') + '\n（本地离线分析，配置 AI Key 后可获得更智能的回答）';
 }
 
+function detectCategoryFromQuestion(q: string, ctx: ChatContext): string | undefined {
+  const allCats = [...DEFAULT_CATEGORIES, ...ctx.customCategories];
+  for (const c of allCats) {
+    if (q.includes(c.name) || q.includes(c.name.slice(0, 2))) return c.id;
+  }
+  if (/吃饭|餐饮|外卖|咖啡|奶茶|零食|买菜/.test(q)) return 'food';
+  if (/打车|地铁|交通|通勤|高铁|机票|公交/.test(q)) return 'transport';
+  if (/猫粮|狗粮|宠物/.test(q)) return 'pet';
+  if (/衣服|鞋子|服饰/.test(q)) return 'clothing';
+  if (/网购|购物|超市|日用/.test(q)) return 'shopping';
+  if (/房租|水电|燃气|物业/.test(q)) return 'housing';
+  if (/看病|买药|医疗|体检|健身/.test(q)) return 'medical';
+  if (/电影|游戏|旅游|娱乐/.test(q)) return 'entertainment';
+  if (/红包|礼物|请客|人情/.test(q)) return 'social';
+  if (/chatgpt|claude|gemini|cursor|ai支出|ai 支出/i.test(q)) return 'ai';
+  return undefined;
+}
+
+function extractKeywordFromQuestion(q: string): string | undefined {
+  const knownBrands = [
+    '瑞幸', '星巴克', '霸王茶姬', '喜茶', '蜜雪', '美团', '饿了么', '滴滴', '高德',
+    '山姆', '盒马', '淘宝', '天猫', '京东', '拼多多', '优衣库', '麦当劳', '肯德基',
+    '海底捞', '罗森', '全家', '苹果', 'apple', 'icloud', 'steam', 'chatgpt', 'claude', 'cursor',
+  ];
+  const lower = q.toLowerCase();
+  for (const b of knownBrands) {
+    if (lower.includes(b)) return b;
+  }
+  const m =
+    /(?:在|买|吃|喝|去|查(?:一下|查)?)\s*([^\s，,。！？?的多少花了消费支出今年去年本月上月]{2,10}?)(?:花了|花掉|消费|支出|一共|总共|多少|账单|明细|记录)/.exec(q);
+  if (m?.[1] && !/^(这月|本月|上月|今年|去年|一共|总共|什么|哪|最大|多少)$/.test(m[1])) {
+    return m[1].trim();
+  }
+  return undefined;
+}
+
+function extractPeriodsFromQuestion(q: string, defaultMonth: string): {
+  month?: string;
+  year?: string;
+  comparePair?: [string, string];
+} {
+  const ymMatches = [...q.matchAll(/\b(20\d{2})[-年/.](0?[1-9]|1[0-2])月?\b/g)].map(
+    (m) => `${m[1]}-${String(Number(m[2])).padStart(2, '0')}`,
+  );
+  const baseYear = defaultMonth.slice(0, 4);
+  if (ymMatches.length >= 2) return { comparePair: [ymMatches[0]!, ymMatches[1]!] };
+
+  const cnMonths = [...q.matchAll(/(?<!\d)(1[0-2]|[1-9])月/g)].map((m) => `${baseYear}-${String(Number(m[1])).padStart(2, '0')}`);
+  if (cnMonths.length >= 2) return { comparePair: [cnMonths[0]!, cnMonths[1]!] };
+
+  const yearMatches = [...q.matchAll(/\b(20\d{2})\s*年/g)].map((m) => m[1]!);
+  if (yearMatches.length >= 2) return { comparePair: [yearMatches[0]!, yearMatches[1]!] };
+
+  if (/去年.*今年|今年.*去年|同比/.test(q)) {
+    const curY = currentYear();
+    return { comparePair: [String(Number(curY) - 1), curY] };
+  }
+  if (/上个?月.*(?:本|这)个?月|(?:本|这)个?月.*上个?月|环比|对比/.test(q)) {
+    return { comparePair: [shiftMonth(defaultMonth, -1), defaultMonth] };
+  }
+  if (ymMatches.length === 1) return { month: ymMatches[0] };
+  if (/上个?月/.test(q)) return { month: shiftMonth(defaultMonth, -1) };
+  if (cnMonths.length === 1) return { month: cnMonths[0] };
+  if (yearMatches.length === 1) return { year: yearMatches[0] };
+  if (/今年|全年|整年|这一年/.test(q)) return { year: baseYear };
+  if (/去年/.test(q)) return { year: String(Number(baseYear) - 1) };
+  return {};
+}
+
+async function dbEnhancedLocalChat(ctx: ChatContext): Promise<ChatResult> {
+  const db = ctx.db!;
+  const q = ctx.message;
+  const links: AssistantLinkItem[] = [];
+  const parts: string[] = [];
+
+  const periods = extractPeriodsFromQuestion(q, ctx.month);
+  const keyword = extractKeywordFromQuestion(q);
+  const category = detectCategoryFromQuestion(q, ctx);
+  const excludeReimbursable = /不含报销|剔除报销|个人自付|自付/.test(q);
+
+  // 1) 周期对比
+  if (periods.comparePair) {
+    const args = { periodA: periods.comparePair[0], periodB: periods.comparePair[1], excludeReimbursable };
+    ctx.callbacks?.onTool?.(previewToolLabel('compare_periods', args, ctx.customCategories));
+    const res = await executeAssistantTool(db, 'compare_periods', args, ctx.customCategories);
+    links.push(...res.links);
+    const d = res.data as {
+      periodA?: { period: string; expenseYuan: number; incomeYuan: number };
+      periodB?: { period: string; expenseYuan: number; incomeYuan: number };
+      expenseDiffYuan?: number;
+      expenseChangePct?: number | null;
+      topCategoryChanges?: Array<{ category: string; diffYuan: number }>;
+    };
+    if (d.periodA && d.periodB) {
+      const diff = Number(d.expenseDiffYuan ?? 0);
+      const pct = d.expenseChangePct != null ? `（${diff >= 0 ? '+' : ''}${d.expenseChangePct}%）` : '';
+      parts.push(
+        `${d.periodA.period} 支出 ${fmtYuanNum(d.periodA.expenseYuan)}，${d.periodB.period} 支出 ${fmtYuanNum(d.periodB.expenseYuan)}，${diff >= 0 ? '多花' : '少花'} ${fmtYuanNum(Math.abs(diff))}${pct}。`,
+      );
+      if (d.topCategoryChanges?.length) {
+        const topDiffs = d.topCategoryChanges
+          .slice(0, 3)
+          .map((c) => `${c.category} ${c.diffYuan >= 0 ? '+' : '-'}${fmtYuanNum(Math.abs(c.diffYuan))}`)
+          .join('、');
+        parts.push(`变动最大分类：${topDiffs}。`);
+      }
+    }
+  }
+
+  // 2) 报销 / 借还 / 订阅专项账本
+  if (/报销|借还|欠款|欠我|我欠|谁欠|订阅|会员|续费/.test(q)) {
+    const scope = /借还|欠款|欠我|我欠|谁欠/.test(q)
+      ? 'debts'
+      : /报销/.test(q)
+        ? 'reimburse'
+        : 'subscriptions';
+    ctx.callbacks?.onTool?.(previewToolLabel('query_special_ledgers', { scope }, ctx.customCategories));
+    const res = await executeAssistantTool(db, 'query_special_ledgers', { scope }, ctx.customCategories);
+    links.push(...res.links);
+    const data = res.data as {
+      reimbursePool?: { expenseYuan: number; payoutYuan: number; balanceYuan: number; status: string };
+      debts?: { receivableYuan: number; payableYuan: number; activePeopleCount: number; people: Array<{ person: string; netYuan: number; relation: string }> };
+      subscriptions?: Array<{ merchant: string; amountYuan: number; periodDays: number; daysUntilNext: number }>;
+    };
+    if (data.reimbursePool) {
+      const rp = data.reimbursePool;
+      parts.push(
+        `报销池：累计垫付 ${fmtYuanNum(rp.expenseYuan)}，已到账 ${fmtYuanNum(rp.payoutYuan)}，当前${rp.status} ${fmtYuanNum(Math.abs(rp.balanceYuan))}。`,
+      );
+    }
+    if (data.debts) {
+      const dbInfo = data.debts;
+      if (dbInfo.activePeopleCount === 0) {
+        parts.push('当前没有未结清的借还往来。');
+      } else {
+        const peopleText = dbInfo.people
+          .filter((p) => p.netYuan !== 0)
+          .slice(0, 5)
+          .map((p) => `${p.person}（${p.relation} ${fmtYuanNum(Math.abs(p.netYuan))}）`)
+          .join('、');
+        parts.push(
+          `借还总览：待收回 ${fmtYuanNum(dbInfo.receivableYuan)}，待归还 ${fmtYuanNum(dbInfo.payableYuan)}；未结清：${peopleText}。`,
+        );
+      }
+    }
+    if (data.subscriptions) {
+      parts.push(
+        data.subscriptions.length
+          ? `周期订阅（${data.subscriptions.length}项）：` +
+              data.subscriptions.map((s) => `${s.merchant} ${fmtYuanNum(s.amountYuan)}/${s.periodDays}天（${s.daysUntilNext}天后）`).join('；') + '。'
+          : '暂无识别到的周期性订阅扣款。',
+      );
+    }
+  }
+
+  // 3) 跨月 / 整年 / 关键词 / 分类精确查账
+  const needTxQuery =
+    !periods.comparePair &&
+    (Boolean(keyword) || Boolean(periods.year) || (Boolean(periods.month) && periods.month !== ctx.month) || (Boolean(category) && /多少|一共|花了|明细|统计|最大/.test(q)) || /最大一笔|最贵|大额/.test(q));
+  if (needTxQuery) {
+    const args: Record<string, unknown> = {
+      ...(periods.month ? { month: periods.month } : periods.year ? { year: periods.year } : !keyword ? { month: ctx.month } : {}),
+      ...(keyword ? { keyword } : {}),
+      ...(category && !keyword ? { category } : {}),
+      type: /收入|工资|入账/.test(q) ? 'income' : 'spending',
+      excludeReimbursable,
+      sortBy: /最大|最贵|大额/.test(q) ? 'amount' : 'date',
+      limit: 5,
+    };
+    ctx.callbacks?.onTool?.(previewToolLabel('query_transactions', args, ctx.customCategories));
+    const res = await executeAssistantTool(db, 'query_transactions', args, ctx.customCategories);
+    links.push(...res.links);
+    const d = res.data as {
+      period: string;
+      count: number;
+      totalYuan: number;
+      maxAmountYuan: number;
+      samples: Array<{ date: string; merchant: string; amountYuan: number }>;
+    };
+    const scopeText = [d.period, keyword ? `「${keyword}」` : category ? categoryName(category, ctx.customCategories) : ''].filter(Boolean).join(' ');
+    if (d.count === 0) {
+      parts.push(`${scopeText} 暂未查到相关记录。`);
+    } else {
+      const sampleText = d.samples
+        .slice(0, 3)
+        .map((s) => `${s.date.slice(5, 10)} ${s.merchant} ${fmtYuanNum(s.amountYuan)}`)
+        .join('；');
+      parts.push(`${scopeText} 共 ${d.count} 笔，合计 ${fmtYuanNum(d.totalYuan)}（单笔最高 ${fmtYuanNum(d.maxAmountYuan)}）。代表流水：${sampleText}。`);
+    }
+  }
+
+  if (!parts.length) {
+    const fallbackText = localChatReply(ctx);
+    ctx.callbacks?.onChunk?.(fallbackText);
+    return { reply: fallbackText, links: [] };
+  }
+  const reply = parts.join('\n') + '\n（本地 D1 精准查询，配置 AI Key 后可获得深度分析建议）';
+  ctx.callbacks?.onChunk?.(reply);
+  return { reply, links: dedupeAssistantLinks(links) };
+}
+
 export class FallbackProvider implements AIProvider {
   readonly id = 'fallback' as const;
 
   async parseTransactions(ctx: ParseContext): Promise<ParsedTransaction[]> {
+    if (!ctx.text.trim()) return [];
+    const lineCount = ctx.text.trim().split('\n').length;
+    if (
+      lineCount <= 2 &&
+      !/支付成功|交易成功|付款成功|商户全称|收款方|账单详情|apple pay/i.test(ctx.text) &&
+      matchExplicitDebt(ctx.text)
+    ) {
+      return parseVoice(ctx);
+    }
     if (isVoiceLike(ctx)) {
       const v = parseVoice(ctx);
       if (v.length) return v;
@@ -468,7 +771,14 @@ export class FallbackProvider implements AIProvider {
     return o.length ? o : parseVoice(ctx);
   }
 
+  async chatAssistantRich(ctx: ChatContext): Promise<ChatResult> {
+    if (ctx.db) return dbEnhancedLocalChat(ctx);
+    const reply = localChatReply(ctx);
+    ctx.callbacks?.onChunk?.(reply);
+    return { reply, links: [] };
+  }
+
   async chatAssistant(ctx: ChatContext): Promise<string> {
-    return localChatReply(ctx);
+    return (await this.chatAssistantRich(ctx)).reply;
   }
 }

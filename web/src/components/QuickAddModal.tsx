@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
 import {
-  CalendarClock, Check, CreditCard, Delete, Keyboard, MessageSquareText, ReceiptText, Tag,
+  CalendarClock, Camera, Check, CreditCard, Delete, Keyboard, MessageSquareText, ReceiptText, Tag, X,
 } from 'lucide-react';
 import {
   getCategoriesForType, getDefaultCategoryForType, getSubcategories, resolveCategory,
@@ -8,7 +8,7 @@ import {
 import type {
   CreateTransactionInput, CustomCategory, IngestResponse, TransactionType,
 } from '@shared/types';
-import { ApiRequestError, createReimbursePayout, createTransaction, ingest } from '../api/client';
+import { ApiRequestError, createReimbursePayout, createTransaction, ingestText } from '../api/client';
 import { addBankCard, BASE_PAYMENTS, isBankPayment, loadBankCards } from '../utils/bankCards';
 import {
   centsToYuan, formatMoney, fromDateTimeLocalValue, parseAmount, toDateTimeLocalValue, uuid,
@@ -116,6 +116,57 @@ function formatShortDatePill(localVal: string): string {
   return `${datePart.slice(5)}${timePart ? ' ' + timePart : ''}`;
 }
 
+interface CompressedScreenshot {
+  base64: string;
+  previewUrl: string;
+  sizeKb: number;
+  width: number;
+  height: number;
+}
+
+/** 浏览器本地用 canvas 将图片等比压缩至最长边 <= 1280px 的 JPEG */
+async function compressImageToJpeg(file: File, maxEdge = 1280): Promise<CompressedScreenshot> {
+  const imgUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('图片读取失败，请换一张截图重试'));
+      el.src = imgUrl;
+    });
+
+    const scale = Math.min(1, maxEdge / Math.max(img.naturalWidth || 1, img.naturalHeight || 1));
+    const width = Math.max(1, Math.round((img.naturalWidth || 1) * scale));
+    const height = Math.max(1, Math.round((img.naturalHeight || 1) * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('浏览器不支持画布压缩');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(img, 0, 0, width, height);
+
+    let dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+    let base64 = dataUrl.split(',')[1] ?? '';
+    if (base64.length > 3_400_000) {
+      dataUrl = canvas.toDataURL('image/jpeg', 0.65);
+      base64 = dataUrl.split(',')[1] ?? '';
+    }
+    if (!base64) throw new Error('图片压缩失败，请重试');
+    return {
+      base64,
+      previewUrl: dataUrl,
+      sizeKb: Math.max(1, Math.round((base64.length * 3) / 4 / 1024)),
+      width,
+      height,
+    };
+  } finally {
+    URL.revokeObjectURL(imgUrl);
+  }
+}
+
 export function QuickAddModal({
   customCategories = [],
   isOnline = navigator.onLine,
@@ -154,7 +205,10 @@ export function QuickAddModal({
   // ─── AI 解析状态 ───
   const [source, setSource] = useState<keyof typeof sources>('shortcut_ocr');
   const [text, setText] = useState('');
+  const [screenshot, setScreenshot] = useState<CompressedScreenshot | null>(null);
+  const [compressing, setCompressing] = useState(false);
   const [result, setResult] = useState<(IngestResponse & { preview: boolean })>();
+  const imageInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!isOnline) setTab('manual');
@@ -434,12 +488,39 @@ export function QuickAddModal({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [tab, keypadVisible, pressKeypad]);
 
+  async function handleSelectImage(e: ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setCompressing(true);
+    setMessage('');
+    setResult(undefined);
+    try {
+      const compressed = await compressImageToJpeg(file, 1280);
+      setScreenshot(compressed);
+      setSource('shortcut_ocr');
+    } catch (err) {
+      setMessage(err instanceof Error ? err.message : '截图处理失败，请重试');
+    } finally {
+      setCompressing(false);
+    }
+  }
+
   function parseAI(dryRun: boolean) {
     return runAction(async () => {
       setResult(undefined);
-      const response = await ingest({ source, text: text.trim(), dryRun });
+      const response = await ingestText({
+        text: text.trim() || undefined,
+        imageBase64: screenshot?.base64,
+        imageMimeType: screenshot ? 'image/jpeg' : undefined,
+        source: screenshot ? 'shortcut_ocr' : source,
+        dryRun,
+      });
       setResult({ ...response, preview: dryRun });
-      if (!dryRun) onChanged();
+      if (!dryRun) {
+        onChanged();
+        if (screenshot) setScreenshot(null);
+      }
     });
   }
 
@@ -782,10 +863,33 @@ export function QuickAddModal({
         </div>}
       </div>
     </> : <div className="min-h-0 flex-1 overflow-y-auto px-5 pt-1 pb-[calc(var(--safe-bottom)+24px)]">
-      <fieldset disabled={busy} className="space-y-3.5 text-sm">
+      <fieldset disabled={busy || compressing} className="space-y-3.5 text-sm">
         {!isOnline && <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-ink">
           当前处于离线模式，AI 解析需要连接云端；建议切回「手动记一笔」暂存到本地，恢复网络后自动同步。
         </p>}
+
+        <input ref={imageInputRef} type="file" accept="image/*" className="sr-only"
+          aria-label="选择支付截图或拍照识账" onChange={e => void handleSelectImage(e)} />
+
+        {screenshot ? <div className="inset-surface flex items-center gap-3 border border-accent/35 p-2.5">
+          <img src={screenshot.previewUrl} alt="待识别账单截图预览"
+            className="size-16 shrink-0 rounded-xl border border-line object-cover" />
+          <div className="min-w-0 flex-1 space-y-0.5 text-xs">
+            <strong className="block truncate font-semibold text-ink">支付截图已压缩就绪</strong>
+            <p className="text-muted">JPEG · {screenshot.width}×{screenshot.height} · {screenshot.sizeKb} KB</p>
+            <button type="button" className="font-medium text-accent hover:underline"
+              onClick={() => imageInputRef.current?.click()}>更换截图</button>
+          </div>
+          <button type="button" aria-label="移除截图" className="btn-icon !size-8 shrink-0"
+            onClick={() => { setScreenshot(null); setResult(undefined); }}>
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div> : <button type="button" onClick={() => imageInputRef.current?.click()}
+          className="inset-surface flex w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-accent/45 px-4 py-3 text-xs font-semibold text-accent transition-colors hover:border-accent hover:bg-[var(--accent-soft)]/60">
+          <Camera size={16} aria-hidden="true" />
+          <span>{compressing ? '正在压缩截图…' : '选截图 / 拍照识账（多模态直传 AI）'}</span>
+        </button>}
+
         <div className="segmented grid-cols-3" role="group" aria-label="文本来源">
           {(Object.entries(sources) as [keyof typeof sources, string][]).map(([id, label]) =>
             <button key={id} type="button" className="segmented-item !py-1.5 text-xs"
@@ -795,14 +899,16 @@ export function QuickAddModal({
         </div>
 
         <div className="space-y-1.5">
-          <label htmlFor="ingest-text" className="block text-xs font-medium text-muted">账单文本</label>
-          <textarea id="ingest-text" name="ingestText" rows={4} autoComplete="off"
+          <label htmlFor="ingest-text" className="block text-xs font-medium text-muted">
+            {screenshot ? '补充说明（选填，例如「可报销」「AA 分摊」）' : '账单文本'}
+          </label>
+          <textarea id="ingest-text" name="ingestText" rows={screenshot ? 2 : 4} autoComplete="off"
             className={field + ' resize-y'}
-            placeholder="粘贴支付截图 OCR 文本、消费通知或口述内容…"
+            placeholder={screenshot ? '可补充说明备注或直接点击下方解析…' : '粘贴支付截图 OCR 文本、消费通知或口述内容…'}
             value={text} onChange={e => { setText(e.target.value); setResult(undefined); }} />
         </div>
 
-        <div className="flex flex-wrap gap-2 text-xs">
+        {!screenshot && <div className="flex flex-wrap gap-2 text-xs">
           <button type="button" className="btn-secondary !rounded-full !px-3 !py-1.5 text-xs"
             onClick={() => { setSource('shortcut_ocr'); setText('支付成功\n瑞幸咖啡\n¥ 15.90\n微信支付'); setResult(undefined); }}>
             填入截图示例
@@ -811,18 +917,20 @@ export function QuickAddModal({
             onClick={() => { setSource('shortcut_voice'); setText('今天早上坐地铁花了4元，中午吃面花了22元'); setResult(undefined); }}>
             填入语音示例
           </button>
-        </div>
+        </div>}
 
         <div className="grid grid-cols-2 gap-2.5">
-          <button type="button" disabled={!text.trim()} className="btn-secondary" onClick={() => void parseAI(true)}>
+          <button type="button" disabled={!text.trim() && !screenshot} className="btn-secondary" onClick={() => void parseAI(true)}>
             预览解析
           </button>
-          <button type="button" disabled={!text.trim()} className={primary} onClick={() => void parseAI(false)}>
-            {busy ? '解析中…' : '解析并入账'}
+          <button type="button" disabled={!text.trim() && !screenshot} className={primary} onClick={() => void parseAI(false)}>
+            {busy ? (screenshot ? '识图入账中…' : '解析中…') : '解析并入账'}
           </button>
         </div>
 
-        {busy && <p role="status" className="text-xs text-muted">正在解析账单文本…</p>}
+        {busy && <p role="status" className="text-xs text-muted">
+          {screenshot ? '正在用视觉模型识别支付截图…' : '正在解析账单文本…'}
+        </p>}
 
         {result && <section aria-live="polite" className="inset-surface space-y-2.5 border border-line p-3.5 text-xs">
           <div className="flex items-center justify-between gap-2">

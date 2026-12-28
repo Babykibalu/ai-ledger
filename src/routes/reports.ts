@@ -52,8 +52,11 @@ function chatText(value: unknown) {
   return sanitizeText(value.slice(0, 4000));
 }
 
-reportRoutes.post('/assistant/chat', requireAuth, async (c) => {
-  const body = await readJsonObject(c);
+function parseChatBody(body: Record<string, unknown>): {
+  month: string;
+  message: string;
+  history: ChatMessage[];
+} {
   const month = checkedMonth(body.month);
   const message = chatText(body.message);
   if (body.history !== undefined && !Array.isArray(body.history)) {
@@ -65,16 +68,97 @@ reportRoutes.post('/assistant/chat', requireAuth, async (c) => {
     }
     return { role: item.role, content: chatText(item.content) };
   });
+  return { month, message, history };
+}
+
+reportRoutes.post('/assistant/chat', requireAuth, async (c) => {
+  const { month, message, history } = parseChatBody(await readJsonObject(c));
   const db = c.env.DB;
   const settings = await getSettings(db);
   const [stats, recent] = await Promise.all([
     computeStats(db, month, settings),
     listTransactions(db, { month, offset: 0, limit: 30 }),
   ]);
-  const { reply, provider, aiRemaining } = await routeChat(c.env, settings, {
-    message, month, history, stats, recent: recent.items, customCategories: settings.customCategories,
+  const { reply, provider, aiRemaining, links } = await routeChat(c.env, settings, {
+    message,
+    month,
+    history,
+    stats,
+    recent: recent.items,
+    customCategories: settings.customCategories,
+    db,
   });
-  return c.json({ reply, provider, aiRemaining });
+  return c.json({ reply, provider, aiRemaining, ...(links.length ? { links } : {}) });
+});
+
+reportRoutes.post('/assistant/chat/stream', requireAuth, async (c) => {
+  const { month, message, history } = parseChatBody(await readJsonObject(c));
+  const db = c.env.DB;
+  const env = c.env;
+  const encoder = new TextEncoder();
+
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      let closed = false;
+      const send = (event: string, data: unknown) => {
+        if (closed) return;
+        try {
+          controller.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`));
+        } catch {
+          closed = true;
+        }
+      };
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        try {
+          controller.close();
+        } catch {
+          // 流已被客户端中止
+        }
+      };
+
+      try {
+        const settings = await getSettings(db);
+        const [stats, recent] = await Promise.all([
+          computeStats(db, month, settings),
+          listTransactions(db, { month, offset: 0, limit: 30 }),
+        ]);
+        const { reply, provider, aiRemaining, links } = await routeChat(env, settings, {
+          message,
+          month,
+          history,
+          stats,
+          recent: recent.items,
+          customCategories: settings.customCategories,
+          db,
+          callbacks: {
+            onTool: (label) => send('tool', { label }),
+            onChunk: (text) => {
+              if (text) send('chunk', { text });
+            },
+          },
+        });
+        send('done', { reply, provider, aiRemaining, ...(links.length ? { links } : {}) });
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : '分析失败，请稍后重试';
+        send('error', { error: msg, message: msg });
+      } finally {
+        close();
+      }
+    },
+  });
+
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+      'X-Robots-Tag': 'noindex, nofollow',
+    },
+  });
 });
 
 function csvCell(value: string | number) {

@@ -3,11 +3,12 @@
  * 任何字段非法都会被修正或丢弃，绝不信任模型输出。
  */
 import { resolveCategory } from '../../shared/categories';
-import type { TransactionType } from '../../shared/types';
+import type { DebtDirection, TransactionType } from '../../shared/types';
 import type { ParseContext, ParsedTransaction } from './interface';
 import { cleanMerchantName, normalizeOccurredAt } from './sanitize';
 
 const TYPES: readonly TransactionType[] = ['expense', 'income', 'transfer', 'refund'];
+const DEBT_DIRS: readonly DebtDirection[] = ['lend', 'repay', 'borrow', 'return'];
 export const MAX_AMOUNT_CENTS = 100_000_000_00; // 1 亿元
 
 function toNumber(v: unknown): number {
@@ -43,7 +44,10 @@ export function coerceParsedOutput(raw: unknown, ctx: ParseContext): ParsedTrans
     const type = TYPES.includes(o.type as TransactionType) ? (o.type as TransactionType) : 'expense';
     const cat = resolveCategory(typeof o.category === 'string' ? o.category : '', ctx.customCategories);
     const sub = typeof o.subcategory === 'string' ? o.subcategory.trim().slice(0, 30) : '';
-    out.push({
+    const rawDebtDir = typeof o.debtDirection === 'string' ? o.debtDirection.trim() : '';
+    const rawDebtPerson = typeof o.debtPerson === 'string' ? o.debtPerson.trim().slice(0, 24) : '';
+    const debtDirection = DEBT_DIRS.includes(rawDebtDir as DebtDirection) ? (rawDebtDir as DebtDirection) : undefined;
+    const item: ParsedTransaction = {
       amountCents: cents,
       type,
       category: cat.id,
@@ -55,7 +59,12 @@ export function coerceParsedOutput(raw: unknown, ctx: ParseContext): ParsedTrans
       confidence: clamp01(o.confidence, 0.7),
       isAA: o.isAA === true,
       isReimbursable: type === 'expense' && o.isReimbursable === true,
-    });
+    };
+    if (debtDirection && rawDebtPerson) {
+      item.debtDirection = debtDirection;
+      item.debtPerson = rawDebtPerson;
+    }
+    out.push(item);
   }
   return out;
 }

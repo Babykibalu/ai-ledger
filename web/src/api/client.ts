@@ -1,11 +1,12 @@
 import type {
   ApiError, AppSettings, AssistantChatRequest, AssistantChatResponse, AuthStatusResponse,
-  BackupImportResponse, CreateDebtRecordInput, CreateReimbursePayoutInput, CreateTransactionInput,
+  BackupImportResponse, BillImportCommitResponse, BillImportParseResponse, BillImportPreviewRow,
+  BillImportRawRow, CreateDebtRecordInput, CreateReimbursePayoutInput, CreateTransactionInput,
   DebtRecordDTO, DebtSummaryResponse, IngestItemResult, IngestRequest, IngestResponse,
   ListTransactionsQuery, ListTransactionsResponse, LoginRequest, LoginResponse,
   MerchantRuleDTO, ReimbursePayoutDTO, ReimburseSummaryResponse, StatsResponse, SubscriptionAlert,
-  TransactionDTO, UpdateDebtRecordInput, UpdateReimbursePayoutInput, UpdateSettingsInput,
-  UpdateTransactionInput, YearlyStatsResponse,
+  TransactionDTO, UndoLatestResponse, UpdateDebtRecordInput, UpdateReimbursePayoutInput,
+  UpdateSettingsInput, UpdateTransactionInput, YearlyStatsResponse,
 } from '@shared/types';
 import { clearAllApiCache, readCachedApi, writeCachedApi } from '../offline/idbCache';
 
@@ -181,7 +182,10 @@ export async function login(pin: string) {
   return result;
 }
 
-export const ingest = (req: IngestRequest) => request<IngestResponse>('/ingest', 'POST', req, false, 35_000);
+export const ingest = (req: IngestRequest) =>
+  request<IngestResponse>('/ingest', 'POST', req, false, req.imageBase64 ? 45_000 : 35_000);
+
+export const ingestText = ingest;
 
 export function listTransactions(query: ListTransactionsQuery = {}) {
   const params = new URLSearchParams();
@@ -204,6 +208,14 @@ export const updateTransaction = (id: string, input: UpdateTransactionInput) =>
   request<TransactionDTO>(transactionPath(id), 'PATCH', input);
 export const deleteTransaction = (id: string) =>
   request<{ ok: true }>(transactionPath(id), 'DELETE');
+export const undoLatestTransaction = (windowMinutes?: number): Promise<UndoLatestResponse> =>
+  request<UndoLatestResponse>(
+    '/transactions/latest' + (windowMinutes !== undefined ? '?windowMinutes=' + encodeURIComponent(String(windowMinutes)) : ''),
+    'DELETE',
+    undefined,
+    false,
+    10_000,
+  );
 export const getStats = (month: string, excludeReimbursable = false) =>
   request<StatsResponse>('/stats' + monthQuery(month) + (excludeReimbursable ? '&excludeReimbursable=1' : ''));
 export const getYearlyStats = (year: string, excludeReimbursable = false) =>
@@ -231,6 +243,195 @@ export const updateSettings = (input: UpdateSettingsInput) =>
   request<AppSettings>('/settings', 'PUT', input);
 export const chatAssistant = (req: AssistantChatRequest) =>
   request<AssistantChatResponse>('/assistant/chat', 'POST', req, false, 35_000);
+
+export interface StreamAssistantHandlers {
+  onTool?: (label: string) => void;
+  onChunk?: (text: string) => void;
+  onDone?: (res: AssistantChatResponse) => void;
+}
+
+function parseSseData(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+}
+
+export async function streamAssistantChat(
+  req: AssistantChatRequest,
+  handlers?: StreamAssistantHandlers,
+  signal?: AbortSignal,
+): Promise<AssistantChatResponse> {
+  if (!navigator.onLine) throw networkError();
+
+  const token = getToken();
+  const headers = new Headers({
+    'Content-Type': 'application/json',
+    Accept: 'text/event-stream, application/json',
+  });
+  if (token) headers.set('Authorization', 'Bearer ' + token);
+
+  const controller = new AbortController();
+  const onExternalAbort = () => controller.abort();
+  if (signal) {
+    if (signal.aborted) {
+      throw new DOMException('请求已取消', 'AbortError');
+    }
+    signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  const timer = window.setTimeout(() => controller.abort(), 60_000);
+
+  let response: Response;
+  try {
+    response = await fetch('/api/assistant/chat/stream', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(req),
+      cache: 'no-store',
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    throw networkError();
+  } finally {
+    window.clearTimeout(timer);
+    signal?.removeEventListener('abort', onExternalAbort);
+  }
+
+  if (!response.ok) {
+    if (response.status === 401 && getToken() === token) {
+      setToken(null);
+      unauthorized?.();
+    }
+    if (response.status === 404) {
+      const fallback = await chatAssistant(req);
+      if (fallback.reply) handlers?.onChunk?.(fallback.reply);
+      handlers?.onDone?.(fallback);
+      return fallback;
+    }
+    const error: Partial<ApiError & { message: string }> | null = await response.json().catch(() => null);
+    throw new ApiRequestError(
+      error?.error || error?.message || '请求失败 (' + response.status + ')',
+      response.status,
+      error?.code,
+    );
+  }
+
+  const contentType = response.headers.get('Content-Type') ?? '';
+  if (!contentType.includes('text/event-stream') || !response.body) {
+    try {
+      const result = (await response.json()) as AssistantChatResponse;
+      if (result.reply) handlers?.onChunk?.(result.reply);
+      handlers?.onDone?.(result);
+      return result;
+    } catch (error) {
+      if (error instanceof SyntaxError) throw new ApiRequestError('服务器返回格式异常', response.status);
+      throw networkError();
+    }
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let accumulated = '';
+  let finalResult: AssistantChatResponse | null = null;
+
+  const processFrame = (frame: string) => {
+    const trimmed = frame.trim();
+    if (!trimmed) return;
+    let eventName = 'message';
+    const dataLines: string[] = [];
+    for (const line of trimmed.split(/\r?\n/)) {
+      if (!line || line.startsWith(':')) continue;
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith('data:')) {
+        dataLines.push(line.slice(5).replace(/^ /, ''));
+      }
+    }
+    if (!dataLines.length) return;
+    const rawData = dataLines.join('\n');
+    const parsed = parseSseData(rawData);
+    const obj = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
+    const kind = eventName !== 'message' ? eventName : (typeof obj?.type === 'string' ? obj.type : 'message');
+
+    if (kind === 'tool') {
+      const label = typeof parsed === 'string'
+        ? parsed
+        : String(obj?.label ?? obj?.message ?? obj?.tool ?? obj?.name ?? '正在查询账本…');
+      handlers?.onTool?.(label);
+    } else if (kind === 'chunk') {
+      const text = typeof parsed === 'string'
+        ? parsed
+        : String(obj?.text ?? obj?.delta ?? obj?.content ?? obj?.chunk ?? '');
+      if (text) {
+        accumulated += text;
+        handlers?.onChunk?.(text);
+      }
+    } else if (kind === 'done') {
+      const res: AssistantChatResponse = {
+        reply: typeof obj?.reply === 'string' ? obj.reply : accumulated,
+        provider: (typeof obj?.provider === 'string' ? obj.provider : 'fallback') as AssistantChatResponse['provider'],
+        aiRemaining: typeof obj?.aiRemaining === 'number' ? obj.aiRemaining : 0,
+        ...(Array.isArray(obj?.links) ? { links: obj.links as AssistantChatResponse['links'] } : {}),
+      };
+      finalResult = res;
+      handlers?.onDone?.(res);
+    } else if (kind === 'error') {
+      const msg = typeof parsed === 'string'
+        ? parsed
+        : String(obj?.error ?? obj?.message ?? 'AI 管家回复中断');
+      const code = typeof obj?.code === 'string' ? obj.code : undefined;
+      throw new ApiRequestError(msg, response.status, code);
+    }
+  };
+
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (value) {
+        buffer += decoder.decode(value, { stream: true });
+        let sepIndex = buffer.search(/\r?\n\r?\n/);
+        while (sepIndex !== -1) {
+          const frame = buffer.slice(0, sepIndex);
+          const sepMatch = buffer.slice(sepIndex).match(/^\r?\n\r?\n/);
+          buffer = buffer.slice(sepIndex + (sepMatch ? sepMatch[0].length : 2));
+          processFrame(frame);
+          sepIndex = buffer.search(/\r?\n\r?\n/);
+        }
+      }
+      if (done) {
+        buffer += decoder.decode();
+        if (buffer.trim()) processFrame(buffer);
+        break;
+      }
+    }
+  } catch (err) {
+    if (err instanceof ApiRequestError || signal?.aborted) throw err;
+    throw networkError();
+  } finally {
+    reader.releaseLock();
+  }
+
+  if (finalResult) return finalResult;
+  if (accumulated) {
+    const synthesized: AssistantChatResponse = {
+      reply: accumulated,
+      provider: 'fallback',
+      aiRemaining: 0,
+    };
+    handlers?.onDone?.(synthesized);
+    return synthesized;
+  }
+  throw new ApiRequestError('服务器未返回完整回复', response.status);
+}
+
+export const parseBillImport = (rows: readonly BillImportRawRow[]): Promise<BillImportParseResponse> =>
+  request<BillImportParseResponse>('/import/parse', 'POST', { rows }, false, 45_000);
+
+export const commitBillImport = (items: readonly BillImportPreviewRow[]): Promise<BillImportCommitResponse> =>
+  request<BillImportCommitResponse>('/import/commit', 'POST', { items }, false, 30_000);
 
 async function downloadBlob(path: string, filename: string, timeoutMs = 12_000): Promise<void> {
   const blob = await request<Blob>(path, 'GET', undefined, true, timeoutMs);

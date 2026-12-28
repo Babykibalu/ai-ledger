@@ -4,6 +4,19 @@
 
 ## [Unreleased]（待发布改动，基线：`v0.3.0`）
 
+### 新增功能与升级（v0.5 第二阶段 · AI 跨越式升级）
+- **多模态截图直传识账 + 规则短路 + 借还分流 + 预算回执**（[src/ai/router.ts](src/ai/router.ts)、[src/ai/providers/gemini.ts](src/ai/providers/gemini.ts)、[src/ai/providers/openai.ts](src/ai/providers/openai.ts)、[src/routes/ingest.ts](src/routes/ingest.ts)、[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)）：
+  - `POST /api/ingest` 支持直接上传压缩截图（`imageBase64`/`imageMimeType`），接入 Gemini `inline_data` 与 OpenAI `image_url` 视觉识账，PWA 快捷录入新增「选截图/拍照识账」并自动在浏览器压缩至 1280px JPEG；
+  - 纯文本规范 Apple Pay 单笔、高置信私有商户规则命中及明确借还指令实现本地短路直出，不消耗每日 50 次 AI 额度；
+  - 自动识别个人借还指令并分流至 `debt_records`；新支出入账后在回执 `summary` 自动追加「本月剩余/已超预算」与大额提醒。
+- **AI 管家 Function Calling 跨月真查账 + SSE 流式全屏对话**（[src/ai/assistantTools.ts](src/ai/assistantTools.ts)、[src/routes/reports.ts](src/routes/reports.ts)、[web/src/pages/AssistantPage.tsx](web/src/pages/AssistantPage.tsx)、[web/src/pages/LedgerPage.tsx](web/src/pages/LedgerPage.tsx)、[web/src/App.tsx](web/src/App.tsx)）：
+  - 新增 3 个严格只读 D1 查询工具（`query_transactions` 跨月/跨年/按商户汇总、`compare_periods` 周期对比、`query_special_ledgers` 报销池与借还查询），Gemini/OpenAI 最多 3 轮 Tool Calling（仅扣 1 次额度），无 Key 离线兜底同样支持跨月查账；
+  - 新增 `POST /api/assistant/chat/stream` SSE 流式接口；AI 管家页升级为全视口流式对话（切月不丢记录），实时显示查账进度并在回复下方渲染跳转胶囊，点击直达对应月份/分类/搜索明细。
+- **微信 / 支付宝账单 CSV 智能导入**（[src/services/billImport.ts](src/services/billImport.ts)、[src/routes/import.ts](src/routes/import.ts)、[web/src/utils/billCsvParser.ts](web/src/utils/billCsvParser.ts)、[web/src/components/BillImportSheet.tsx](web/src/components/BillImportSheet.tsx)、[web/src/pages/SettingsPage.tsx](web/src/pages/SettingsPage.tsx)）：
+  - 浏览器本地自动识别 UTF-8 / GB18030(GBK) 与微信/支付宝表头，剥离单号卡尾号后提交解析；后端按「私有规则 → 本地规则 → 25 商户批量 AI 分类」分层归类，结合精确 `dedup_key` 与 ±3 分钟同额模糊去重，确认后幂等批量入库。
+- **快捷指令 2.0 能力与文档**（[src/routes/transactions.ts](src/routes/transactions.ts)、[docs/IPHONE_SHORTCUTS.md](docs/IPHONE_SHORTCUTS.md)、[web/public/sw.js](web/public/sw.js)）：
+  - 新增 `DELETE /api/transactions/latest`（10 分钟安全窗内一键撤销刚记的那一笔）；补充多模态直传、语音撤销与弱网 iCloud 暂存补发教程；Service Worker 升级至 `v14`，单测扩充至 30/30。
+
 ### 新增功能与升级（v0.4 第一阶段）
 - **「3 秒速记」极速抽屉与 iOS 原生手感**（[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)、[web/src/components/TrendLineChart.tsx](web/src/components/TrendLineChart.tsx)、[web/src/pages/LedgerPage.tsx](web/src/pages/LedgerPage.tsx)、[web/src/index.css](web/src/index.css)）：
   - 手动记账升级为紧凑单屏布局 + 自研 iOS 算账数字键盘（支持 `12+8.5` 连续加减实时计算，聚焦文字框自动切系统键盘），记住上次入口偏好；

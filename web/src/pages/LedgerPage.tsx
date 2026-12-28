@@ -34,6 +34,10 @@ export interface LedgerPageProps {
   onExcludeReimbursableChange: (value: boolean) => void;
   paymentFilter: string;
   onClearPaymentFilter: () => void;
+  categoryFilter?: string;
+  onClearCategoryFilter?: () => void;
+  searchFilter?: string;
+  onClearSearchFilter?: () => void;
   onOpenQuickAdd: () => void;
   onSelectTransaction: (tx: TransactionDTO) => void;
   refreshKey: number;
@@ -92,7 +96,8 @@ function LedgerListSkeleton({ groups = 2 }: { groups?: number }) {
 export function LedgerPage(props: LedgerPageProps) {
   const { month, onMonthChange, customCategories, budgetCents: budget, offlineQueue,
     isOnline, syncing, excludeReimbursable, onExcludeReimbursableChange,
-    paymentFilter, onClearPaymentFilter, refreshKey, onToast } = props;
+    paymentFilter, onClearPaymentFilter, categoryFilter = '', onClearCategoryFilter,
+    searchFilter = '', onClearSearchFilter, refreshKey, onToast } = props;
   const pendingItems = typeof offlineQueue === 'number' ? [] : offlineQueue;
   const pending = typeof offlineQueue === 'number' ? offlineQueue : offlineQueue.length;
   const [stats, setStats] = useState<StatsResponse>();
@@ -116,7 +121,7 @@ export function LedgerPage(props: LedgerPageProps) {
     suggestedAmountCents?: number;
   }>({ open: false });
   const [saving, setSaving] = useState('');
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(searchFilter);
   const [type, setType] = useState<LedgerFilter>('');
   const [items, setItems] = useState<TransactionDTO[]>([]);
   const [total, setTotal] = useState(0);
@@ -127,10 +132,16 @@ export function LedgerPage(props: LedgerPageProps) {
   useEffect(() => { toast.current = onToast; }, [onToast]);
 
   useEffect(() => {
-    if (paymentFilter && (type === 'reimbursable' || type === 'debts')) {
+    if ((paymentFilter || categoryFilter || searchFilter) && (type === 'reimbursable' || type === 'debts')) {
       setType('');
     }
-  }, [paymentFilter, type]);
+  }, [paymentFilter, categoryFilter, searchFilter, type]);
+
+  useEffect(() => {
+    if (searchFilter) {
+      setQ(searchFilter);
+    }
+  }, [searchFilter]);
 
   useEffect(() => {
     let active = true;
@@ -166,6 +177,7 @@ export function LedgerPage(props: LedgerPageProps) {
         : await listTransactions({
             month,
             type: type || undefined,
+            category: categoryFilter || undefined,
             payment: paymentFilter || undefined,
             excludeReimbursable: excludeReimbursable || undefined,
             q: q.trim() || undefined,
@@ -175,7 +187,7 @@ export function LedgerPage(props: LedgerPageProps) {
       if (request !== version.current) return;
       setItems(old => offset ? old.concat(data.items) : data.items);
       setTotal(data.total);
-      if (offset === 0 && !type && !q.trim() && !paymentFilter) {
+      if (offset === 0 && !type && !q.trim() && !paymentFilter && !categoryFilter) {
         seedQuickTemplatesFromTransactions(data.items);
       }
     } catch {
@@ -198,7 +210,7 @@ export function LedgerPage(props: LedgerPageProps) {
       if (isOnline && type !== 'debts') void load(0, request);
     }, q ? 250 : 0);
     return () => { version.current++; window.clearTimeout(timer); };
-  }, [month, type, paymentFilter, excludeReimbursable, q, refreshKey, retry, isOnline]);
+  }, [month, type, categoryFilter, paymentFilter, excludeReimbursable, q, refreshKey, retry, isOnline]);
 
   async function settleAA(tx: TransactionDTO) {
     setSaving(tx.id);
@@ -234,7 +246,7 @@ export function LedgerPage(props: LedgerPageProps) {
   const show = (value: number) => summary ? money(value) : '—';
   const budgetRatio = budget > 0 ? expense / budget : 0;
   const overBudget = budget > 0 && expense > budget;
-  const hasFilter = Boolean(q.trim() || type || paymentFilter);
+  const hasFilter = Boolean(q.trim() || type || paymentFilter || categoryFilter);
 
   function renderRow(tx: TransactionDTO) {
     const cat = resolveCategory(tx.category, customCategories);
@@ -441,7 +453,7 @@ export function LedgerPage(props: LedgerPageProps) {
           className="w-full rounded-full border border-line bg-card py-2 pl-9 pr-9 text-sm shadow-card transition-colors focus:border-accent" />
         {q && <button type="button" aria-label="清空搜索"
           className="absolute right-2 top-1/2 -translate-y-1/2 rounded-full p-1 text-muted hover:bg-[var(--card-soft)] hover:text-ink"
-          onClick={() => setQ('')}>
+          onClick={() => { setQ(''); onClearSearchFilter?.(); }}>
           <X size={14} aria-hidden="true" />
         </button>}
       </div>
@@ -490,6 +502,21 @@ export function LedgerPage(props: LedgerPageProps) {
           显示全部
         </button>
       </div>}
+
+      {categoryFilter && type !== 'reimbursable' && type !== 'debts' && (() => {
+        const cat = resolveCategory(categoryFilter, customCategories);
+        return <div className="flex items-center justify-between gap-2 rounded-2xl border border-accent/35 bg-[var(--accent-soft)] px-3.5 py-2 text-xs">
+          <span className="inline-flex items-center gap-1.5 font-medium text-ink">
+            <span aria-hidden="true">{cat.icon}</span>
+            <span>当前仅显示分类「{cat.name}」流水</span>
+          </span>
+          <button type="button" className="inline-flex items-center gap-0.5 font-semibold text-accent hover:underline"
+            onClick={() => onClearCategoryFilter?.()}>
+            <span>清除</span>
+            <X size={13} aria-hidden="true" />
+          </button>
+        </div>;
+      })()}
 
       {paymentFilter && type !== 'reimbursable' && type !== 'debts' && <div className="flex items-center justify-between gap-2 rounded-2xl border border-accent/35 bg-[var(--accent-soft)] px-3.5 py-2 text-xs">
         <span className="inline-flex items-center gap-1.5 font-medium text-ink">
@@ -813,7 +840,7 @@ export function LedgerPage(props: LedgerPageProps) {
         <p className="text-muted">
           {!isOnline ? '当前处于离线状态，联网后可查看历史流水' : hasFilter ? '没有找到符合条件的流水' : '这个月还没有记账记录'}
         </p>
-        {hasFilter ? <button type="button" className="btn-secondary" onClick={() => { setQ(''); setType(''); onClearPaymentFilter(); }}>
+        {hasFilter ? <button type="button" className="btn-secondary" onClick={() => { setQ(''); setType(''); onClearPaymentFilter(); onClearCategoryFilter?.(); onClearSearchFilter?.(); }}>
           清除筛选条件
         </button> : <button type="button" className="btn-primary" onClick={() => props.onOpenQuickAdd()}>
           记下第一笔

@@ -10,6 +10,8 @@ iPhone 快捷指令 + AI 自动记账 PWA。技术栈：Cloudflare Workers + Hon
 | 2 | 后端 Worker（`src/`）：鉴权、ingest（AI 解析 + 规则 + 去重）、交易 CRUD、统计、订阅识别、设置、助手、测试 | ✅ 完成 |
 | 3 | 前端 PWA（`web/`）：登录、账单列表、录入、统计图、待审核、设置/主题、离线同步、manifest/SW | ✅ 完成 |
 | 4 | 文档与上线准备（部署指南、快捷指令、维护说明） | ✅ 完成 |
+| v0.4 | 登录防爆破与安全头、全库 JSON 备份/幂等导入、IndexedDB 离线可读缓存 + SW Cache-First、3 秒速记算账抽屉与 iOS 手感、债务聚合/订阅查询加固 | ✅ 完成 |
+| v0.5 | 多模态截图直传识账、规则/Apple Pay 短路、借还自动分流与预算预警、AI 管家 Function Calling 跨月查询 + SSE 流式对话、微信/支付宝 CSV 智能导入、快捷指令一键撤销 | 🚧 进行中 |
 
 ## 目录约定
 
@@ -43,15 +45,18 @@ dist/web/     前端构建产物（Worker assets 目录，git 忽略）
 | :-- | :-- | :-- | :-- | :-- |
 | GET | `/health` | 无 | — | `{ ok: true }` |
 | GET | `/robots.txt` | 无 | — | `User-agent: *\nDisallow: /` |
-| GET | `/api/auth/status` | 无（带令牌则 authenticated=true） | — | `AuthStatusResponse` |
-| POST | `/api/auth/login` | 无 | `LoginRequest` | `LoginResponse` |
-| POST | `/api/ingest` | Bearer(快捷指令) 或 Session | `IngestRequest` | `IngestResponse` |
+| GET | `/api/auth/status` | 无（带令牌则 authenticated=true） | — | `AuthStatusResponse`（未登录隐藏真实 AI Key 配置态） |
+| POST | `/api/auth/login` | 无 | `LoginRequest` | `LoginResponse`（按 IP 阶梯防爆破锁定，触发时返 429 + `Retry-After`） |
+| POST | `/api/ingest` | Bearer(快捷指令) 或 Session | `IngestRequest`（支持纯文本或 `imageBase64`/`imageMimeType` 多模态识图） | `IngestResponse`（支持规则/Apple Pay 短路、报销池与借还自动分流、预算/大额预警） |
 | GET | `/api/transactions` | App | query: `ListTransactionsQuery` | `ListTransactionsResponse` |
 | POST | `/api/transactions` | App | `CreateTransactionInput` | `TransactionDTO`（201；同 id/dedupKey 幂等返回已有） |
 | POST | `/api/transactions/sync` | App | `{ items: CreateTransactionInput[] }` | `{ results: IngestItemResult[] }`（离线同步，source 默认 `offline_sync`） |
+| DELETE | `/api/transactions/latest` | App | query: `windowMinutes`（1~30，默认 10） | `UndoLatestResponse`（快捷指令一键撤销时间窗内最新 1 笔） |
 | GET | `/api/transactions/:id` | App | — | `TransactionDTO` |
 | PATCH | `/api/transactions/:id` | App | `UpdateTransactionInput` | `TransactionDTO`（改分类时自动学习 merchant_rules，needsReview 置 false） |
 | DELETE | `/api/transactions/:id` | App | — | `{ ok: true }` |
+| POST | `/api/import/parse` | App | `{ rows: BillImportRawRow[] }`（最多 300 条） | `BillImportParseResponse`（规则 + 批量 AI 分类 + 精确/±3 分钟模糊去重） |
+| POST | `/api/import/commit` | App | `{ items: BillImportPreviewRow[] }` | `BillImportCommitResponse`（幂等批量入库，`source='csv_import'`） |
 | GET | `/api/stats?month=YYYY-MM` | App | query: `excludeReimbursable=1`（可选） | `StatsResponse`（含支出/收入双维度、日均/单均/环同比、账户分布、大额提醒、报销池与借还汇总） |
 | GET | `/api/stats/year?year=YYYY` | App | query: `excludeReimbursable=1`（可选） | `YearlyStatsResponse`（年度 12 个月收支聚合、账户分布、报销池与借还汇总） |
 | GET | `/api/reimbursements` | App | — | `ReimburseSummaryResponse`（独立报销池总账及到账记录列表） |
@@ -63,7 +68,10 @@ dist/web/     前端构建产物（Worker assets 目录，git 忽略）
 | DELETE | `/api/rules/:id` | App | — | `{ ok: true }` |
 | GET | `/api/settings` | App | — | `AppSettings` |
 | PUT | `/api/settings` | App | `UpdateSettingsInput` | `AppSettings` |
-| POST | `/api/assistant/chat` | App | `AssistantChatRequest` | `AssistantChatResponse` |
+| POST | `/api/assistant/chat` | App | `AssistantChatRequest` | `AssistantChatResponse`（含 Function Calling 跨月查询结果与 `links` 跳转胶囊） |
+| POST | `/api/assistant/chat/stream` | App | `AssistantChatRequest` | SSE 流（`event: tool / chunk / done / error`，严禁 SW 缓存） |
+| GET | `/api/backup` | App | — | `FullBackupPayload`（全库 5 表 JSON 附件下载） |
+| POST | `/api/backup/import` | App | `FullBackupPayload` | `BackupImportResponse`（严格校验 + `INSERT OR IGNORE` 幂等合并） |
 | GET | `/api/export?month=YYYY-MM` 或 `?year=YYYY` | App | — | CSV（text/csv, UTF-8 BOM，含可报销/已报销列） |
 
 约定：
@@ -74,16 +82,17 @@ dist/web/     前端构建产物（Worker assets 目录，git 忽略）
 - AI 解析失败/额度超限（`ai_usage_daily`，上限 `DAILY_AI_LIMIT`）时降级 `fallback`（正则 + merchant_rules），并 `needsReview=true`。
 - 开发期 CORS 不需要（Vite 代理 `/api` → 8787）。
 
-## 数据库（migrations/0001_init.sql ~ 0005_debt_records.sql）
+## 数据库（migrations/0001_init.sql ~ 0006_v04_hardening.sql）
 
 | 表 | 说明 |
 | :-- | :-- |
-| `transactions` | 账单。`type` CHECK(expense/income/transfer/refund)；`dedup_key` UNIQUE；`0002_reimbursable.sql` 增量追加 `is_reimbursable` / `reimburse_settled` 及联合索引 `idx_transactions_reimbursable`；索引 occurred_at/type/category/needs_review；`category` 存分类 id |
+| `transactions` | 账单。`type` CHECK(expense/income/transfer/refund)；`dedup_key` UNIQUE；`0002_reimbursable.sql` 增量追加 `is_reimbursable` / `reimburse_settled` 及联合索引 `idx_transactions_reimbursable`；`0006_v04_hardening.sql` 新增复合索引 `idx_transactions_occurred_type_reimb(occurred_at, type, is_reimbursable)`；`category` 存分类 id |
 | `reimburse_payouts` | 独立报销到账表（`0003_reimburse_payouts.sql`），与可报销消费共同核算报销池余额，不计入月/年收入；`0004_reimburse_backfill.sql` 幂等回溯历史报销记录 |
-| `debt_records` | 独立借还 / AA 往来账本（`0005_debt_records.sql`），`direction` CHECK(lend/repay/borrow/return)，按人核算净余额，不计入月/年收支 |
+| `debt_records` | 独立借还 / AA 往来账本（`0005_debt_records.sql`），`direction` CHECK(lend/repay/borrow/return)，按人 SQL 全量聚合净余额，不计入月/年收支 |
 | `merchant_rules` | 商户→分类学习规则，`merchant_pattern` UNIQUE，`hit_count` 命中次数 |
 | `settings` | KV；默认 theme/monthly_budget_cents/currency/ai_provider/custom_categories |
 | `ai_usage_daily` | 每日 AI 调用计数，`day` 为 `YYYY-MM-DD`（Asia/Shanghai） |
+| `auth_attempts` | 按 IP 记录 PIN 登录失败次数与阶梯锁定截止时间（`0006_v04_hardening.sql`），用于防暴力破解 |
 
 ## 本地命令
 

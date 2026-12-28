@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Check, Copy, CreditCard, Database, Download, RotateCcw, Upload } from 'lucide-react';
+import { Check, Copy, CreditCard, Database, Download, FileSpreadsheet, RotateCcw, Upload } from 'lucide-react';
 import type { AppSettings, AuthStatusResponse, CreateTransactionInput, MerchantRuleDTO, UpdateSettingsInput } from '@shared/types';
 import { deleteRule, downloadFullBackup, importFullBackup, listRules, updateSettings } from '../api/client';
+import { BillImportSheet } from '../components/BillImportSheet';
 import { CORE_THEMES, EXTRA_SKINS, type useTheme } from '../hooks/useTheme';
 import { addBankCard, loadBankCards, removeBankCard, resetBankCards } from '../utils/bankCards';
 import { centsToYuan, formatMoney, parseAmount } from '../utils/format';
@@ -14,6 +15,7 @@ export interface SettingsPageProps {
   isOnline: boolean;
   syncing: boolean;
   onSettingsChange: (settings: AppSettings) => void;
+  onDataChanged?: () => void;
   onSyncNow: () => void;
   onRemoveOfflineItem: (id: string) => void;
   onLogout: () => void;
@@ -39,7 +41,7 @@ const panel = 'card space-y-4';
 const row = 'flex flex-wrap items-center justify-between gap-2.5';
 
 export function SettingsPage({ settings, providers, themeState, offlineQueue, isOnline, syncing,
-  onSettingsChange, onSyncNow, onRemoveOfflineItem, onLogout, onToast }: SettingsPageProps) {
+  onSettingsChange, onDataChanged, onSyncNow, onRemoveOfflineItem, onLogout, onToast }: SettingsPageProps) {
   const { theme, skin, customAccent, setTheme, setSkin, setCustomAccent } = themeState;
   const [budget, setBudget] = useState(() => centsToYuan(settings.monthlyBudgetCents));
   const [saving, setSaving] = useState(false);
@@ -61,6 +63,7 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
     summaryText: string;
   } | null>(null);
   const [lastImportSummary, setLastImportSummary] = useState('');
+  const [billImportOpen, setBillImportOpen] = useState(false);
   const backupInputRef = useRef<HTMLInputElement>(null);
   const endpoint = window.location.origin + '/api/ingest';
 
@@ -416,6 +419,25 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
       <section className={panel}>
         <div className="flex items-start gap-2.5">
           <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-[var(--accent-soft)] text-accent" aria-hidden="true">
+            <FileSpreadsheet size={16} />
+          </span>
+          <div className="min-w-0 space-y-0.5">
+            <h3 className="font-sans text-sm font-semibold">微信 / 支付宝账单智能导入（CSV）</h3>
+            <p className="text-xs leading-relaxed text-muted">
+              自动识别 UTF-8 / GBK 编码，本地脱敏交易单号与卡尾号，AI 批量分类并按 ±3 分钟自动去重。
+            </p>
+          </div>
+        </div>
+        <button type="button" className="btn-primary inline-flex w-full items-center justify-center gap-1.5 !py-2.5 text-xs font-semibold"
+          disabled={!isOnline} onClick={() => setBillImportOpen(true)}>
+          <Upload size={14} aria-hidden="true" />
+          <span>{isOnline ? '选择微信 / 支付宝 CSV 导入' : '离线模式下暂不可用'}</span>
+        </button>
+      </section>
+
+      <section className={panel}>
+        <div className="flex items-start gap-2.5">
+          <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-[var(--accent-soft)] text-accent" aria-hidden="true">
             <Database size={16} />
           </span>
           <div className="min-w-0 space-y-0.5">
@@ -488,6 +510,13 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
     </section> : <button type="button"
       className="card w-full text-center font-semibold text-[var(--danger)] transition-colors hover:bg-[var(--danger-soft)]"
       onClick={() => setConfirmLogout(true)}>退出登录</button>}
+
+    {billImportOpen && <BillImportSheet
+      customCategories={settings.customCategories}
+      onClose={() => setBillImportOpen(false)}
+      onImported={() => { onDataChanged?.(); setRetry(n => n + 1); }}
+      onToast={onToast}
+    />}
   </div>;
 }
 
