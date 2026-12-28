@@ -1,12 +1,13 @@
 import type {
-  ApiError, AppSettings, AssistantChatRequest, AssistantChatResponse, AuthStatusResponse,
-  BackupImportResponse, BillImportCommitResponse, BillImportParseResponse, BillImportPreviewRow,
-  BillImportRawRow, CreateDebtRecordInput, CreateReimbursePayoutInput, CreateTransactionInput,
+  AccountDTO, AccountsSummaryResponse, ApiError, AppSettings, AssistantChatRequest,
+  AssistantChatResponse, AuthStatusResponse, BackupImportResponse, BillImportCommitResponse,
+  BillImportParseResponse, BillImportPreviewRow, BillImportRawRow, CategoryBudgetDTO,
+  CreateAccountInput, CreateDebtRecordInput, CreateReimbursePayoutInput, CreateTransactionInput,
   DebtRecordDTO, DebtSummaryResponse, IngestItemResult, IngestRequest, IngestResponse,
   ListTransactionsQuery, ListTransactionsResponse, LoginRequest, LoginResponse,
   MerchantRuleDTO, ReimbursePayoutDTO, ReimburseSummaryResponse, StatsResponse, SubscriptionAlert,
-  TransactionDTO, UndoLatestResponse, UpdateDebtRecordInput, UpdateReimbursePayoutInput,
-  UpdateSettingsInput, UpdateTransactionInput, YearlyStatsResponse,
+  TransactionDTO, UndoLatestResponse, UpdateAccountInput, UpdateDebtRecordInput,
+  UpdateReimbursePayoutInput, UpdateSettingsInput, UpdateTransactionInput, YearlyStatsResponse,
 } from '@shared/types';
 import { clearAllApiCache, readCachedApi, writeCachedApi } from '../offline/idbCache';
 
@@ -21,6 +22,8 @@ const CACHEABLE_READ_PREFIXES = [
   '/settings',
   '/rules',
   '/subscriptions',
+  '/accounts',
+  '/budgets',
 ];
 
 function isCacheableRead(path: string, method: string, download: boolean): boolean {
@@ -237,6 +240,22 @@ export const deleteDebtRecord = (id: string) =>
   request<{ ok: true }>('/debts/records/' + encodeURIComponent(id), 'DELETE');
 export const listRules = () => request<{ items: MerchantRuleDTO[] }>('/rules');
 export const deleteRule = (id: number) => request<{ ok: true }>('/rules/' + id, 'DELETE');
+export const getAccountsSummary = (): Promise<AccountsSummaryResponse> =>
+  request<AccountsSummaryResponse>('/accounts');
+export const createAccount = (input: CreateAccountInput): Promise<AccountDTO> =>
+  request<AccountDTO>('/accounts', 'POST', input);
+export const updateAccount = (id: string, input: UpdateAccountInput): Promise<AccountDTO> =>
+  request<AccountDTO>('/accounts/' + encodeURIComponent(id), 'PATCH', input);
+export const deleteAccount = (id: string): Promise<{ ok: true }> =>
+  request<{ ok: true }>('/accounts/' + encodeURIComponent(id), 'DELETE');
+export const syncAccountsFromHistory = (): Promise<{ created: number; items: AccountDTO[] }> =>
+  request<{ created: number; items: AccountDTO[] }>('/accounts/sync-from-history', 'POST');
+export const listCategoryBudgets = (): Promise<{ items: CategoryBudgetDTO[] }> =>
+  request<{ items: CategoryBudgetDTO[] }>('/budgets');
+export const upsertCategoryBudget = (categoryId: string, monthlyBudgetCents: number): Promise<CategoryBudgetDTO> =>
+  request<CategoryBudgetDTO>('/budgets/' + encodeURIComponent(categoryId), 'PUT', { monthlyBudgetCents });
+export const deleteCategoryBudget = (categoryId: string): Promise<{ ok: true }> =>
+  request<{ ok: true }>('/budgets/' + encodeURIComponent(categoryId), 'DELETE');
 export const getSettings = (timeoutMs = 6500) =>
   request<AppSettings>('/settings', 'GET', undefined, false, timeoutMs);
 export const updateSettings = (input: UpdateSettingsInput) =>

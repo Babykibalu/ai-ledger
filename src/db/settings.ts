@@ -62,6 +62,13 @@ function validateCustomCategories(v: unknown, strict: boolean): CustomCategory[]
     if (!/^[a-zA-Z0-9_-]{1,32}$/.test(id) || !name) return fail(strict, '自定义分类需要合法 id（字母数字_-）与名称');
     if (builtin.has(id) || seen.has(id)) return fail(strict, `分类 id 重复：${id}`);
     seen.add(id);
+    let kind: CustomCategory['kind'];
+    if (o.kind !== undefined && o.kind !== null && o.kind !== '') {
+      if (o.kind !== 'expense' && o.kind !== 'income' && o.kind !== 'transfer') {
+        return fail(strict, '自定义分类 kind 只能是 expense/income/transfer');
+      }
+      kind = o.kind;
+    }
     out.push({
       id,
       name: name.slice(0, 20),
@@ -70,6 +77,7 @@ function validateCustomCategories(v: unknown, strict: boolean): CustomCategory[]
       subcategories: Array.isArray(o.subcategories)
         ? o.subcategories.filter((s): s is string => typeof s === 'string' && !!s.trim()).map((s) => s.trim().slice(0, 20)).slice(0, 30)
         : [],
+      ...(kind ? { kind } : {}),
     });
   }
   return out;

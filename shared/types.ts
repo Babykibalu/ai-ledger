@@ -27,6 +27,8 @@ export interface TransactionDTO {
   subcategory: string;
   merchant: string;
   payment: string;
+  /** 双向转账目标账户（非转账为空串） */
+  toAccount?: string;
   occurredAt: string;
   remark: string;
   source: TransactionSource;
@@ -54,6 +56,8 @@ export interface CreateTransactionInput {
   subcategory?: string;
   merchant: string;
   payment?: string;
+  /** 双向转账目标账户（非转账为空串） */
+  toAccount?: string;
   occurredAt?: string;
   remark?: string;
   source?: TransactionSource;
@@ -295,6 +299,7 @@ export interface StatsResponse {
   topMerchants: TopMerchantItem[];
   topExpenses: LargeExpenseItem[];
   subscriptions: SubscriptionAlert[];
+  categoryBudgets?: CategoryBudgetProgress[];
 }
 
 /** GET /api/stats/year?year=YYYY */
@@ -425,6 +430,66 @@ export interface CustomCategory {
   icon: string;
   color: string;
   subcategories: string[];
+  kind?: 'expense' | 'income' | 'transfer';
+}
+
+export type AccountKind = 'ewallet' | 'debit' | 'credit' | 'cash' | 'investment';
+
+export interface AccountDTO {
+  id: string;
+  name: string;
+  kind: AccountKind;
+  initialBalanceCents: number;
+  balanceCents: number;
+  creditLimitCents: number;
+  billingDay: number | null;
+  repaymentDay: number | null;
+  icon: string;
+  color: string;
+  includeInNetWorth: boolean;
+  sortOrder: number;
+  archived: boolean;
+  txCount?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateAccountInput {
+  name: string;
+  kind?: AccountKind;
+  initialBalanceCents?: number;
+  creditLimitCents?: number;
+  billingDay?: number | null;
+  repaymentDay?: number | null;
+  icon?: string;
+  color?: string;
+  includeInNetWorth?: boolean;
+}
+
+export interface UpdateAccountInput extends Partial<CreateAccountInput> {
+  sortOrder?: number;
+  archived?: boolean;
+}
+
+export interface AccountsSummaryResponse {
+  items: AccountDTO[];
+  totalAssetsCents: number;
+  totalLiabilitiesCents: number;
+  netWorthCents: number;
+}
+
+export interface CategoryBudgetDTO {
+  categoryId: string;
+  monthlyBudgetCents: number;
+  updatedAt: string;
+}
+
+export interface CategoryBudgetProgress {
+  categoryId: string;
+  monthlyBudgetCents: number;
+  spentCents: number;
+  ratio: number;
+  overBudget: boolean;
 }
 
 export interface AppSettings {
@@ -487,7 +552,9 @@ export interface BackupSettingEntry {
   updatedAt?: string;
 }
 
-/** GET /api/backup 导出结构（v1） */
+/** GET /api/backup 导出结构（v1，向后兼容旧版无 accounts/categoryBudgets 备份） */
+export type BackupAccountEntry = Omit<AccountDTO, 'balanceCents' | 'txCount'>;
+
 export interface FullBackupPayload {
   format: 'ai-ledger-backup';
   version: 1;
@@ -498,6 +565,8 @@ export interface FullBackupPayload {
     debtRecords: DebtRecordDTO[];
     merchantRules: MerchantRuleDTO[];
     settings: BackupSettingEntry[];
+    accounts?: BackupAccountEntry[];
+    categoryBudgets?: CategoryBudgetDTO[];
   };
 }
 
@@ -507,6 +576,8 @@ export interface BackupImportCounts {
   debtRecords: number;
   merchantRules: number;
   settings: number;
+  accounts?: number;
+  categoryBudgets?: number;
 }
 
 /** POST /api/backup/import 返回结构 */

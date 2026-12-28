@@ -55,9 +55,13 @@ export function getCategoriesForType(
   type: TransactionType,
   extra: readonly CategoryDef[] = [],
 ): readonly CategoryDef[] {
-  if (type === 'income') return INCOME_CATEGORIES;
-  if (type === 'transfer') return TRANSFER_CATEGORIES;
-  return [...EXPENSE_CATEGORIES, ...extra];
+  if (type === 'income') {
+    return [...INCOME_CATEGORIES, ...extra.filter((c) => c.kind === 'income')];
+  }
+  if (type === 'transfer') {
+    return [...TRANSFER_CATEGORIES, ...extra.filter((c) => c.kind === 'transfer')];
+  }
+  return [...EXPENSE_CATEGORIES, ...extra.filter((c) => !c.kind || c.kind === 'expense')];
 }
 
 export function getDefaultCategoryForType(type: TransactionType): string {

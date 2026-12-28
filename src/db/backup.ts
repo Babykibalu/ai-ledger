@@ -5,9 +5,12 @@
 import { resolveCategory } from '../../shared/categories';
 import type {
   AIProviderId,
+  AccountKind,
+  BackupAccountEntry,
   BackupImportCounts,
   BackupImportResponse,
   BackupSettingEntry,
+  CategoryBudgetDTO,
   DebtDirection,
   DebtRecordDTO,
   FullBackupPayload,
@@ -23,6 +26,8 @@ import { normalizeMerchantKey, parseDateTime } from '../ai/sanitize';
 import { TX_SOURCES, TX_TYPES } from '../services/ledger';
 import { HttpError } from '../utils/http';
 import { nowIso, sqliteToIso } from '../utils/time';
+import { ACCOUNT_KINDS, defaultAccountVisual, type AccountRow } from './accounts';
+import { budgetRowToDTO, type CategoryBudgetRow } from './budgets';
 import { debtRowToDTO, type DebtRecordRow } from './debts';
 import { payoutRowToDTO, type ReimbursePayoutRow } from './reimbursements';
 import { rowToDTO, type TransactionRow } from './transactions';
@@ -48,6 +53,8 @@ export interface ValidatedBackupData {
   debtRecords: DebtRecordDTO[];
   merchantRules: Array<Omit<MerchantRuleDTO, 'id'>>;
   settings: Array<{ key: string; value: string; updatedAt: string }>;
+  accounts: BackupAccountEntry[];
+  categoryBudgets: CategoryBudgetDTO[];
 }
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -63,6 +70,8 @@ const MAX_PAYOUTS = 5_000;
 const MAX_DEBTS = 10_000;
 const MAX_RULES = 2_000;
 const MAX_SETTINGS = 100;
+const MAX_ACCOUNTS = 200;
+const MAX_BUDGETS = 200;
 const BATCH_CHUNK_SIZE = 100;
 
 function invalid(msg: string): never {
@@ -177,6 +186,8 @@ export function validateBackupPayload(raw: unknown, now: string = nowIso()): Val
   const rawDebts = asArray(data.debtRecords, 'data.debtRecords', MAX_DEBTS);
   const rawRules = asArray(data.merchantRules, 'data.merchantRules', MAX_RULES);
   const rawSettings = asArray(data.settings, 'data.settings', MAX_SETTINGS);
+  const rawAccounts = asArray(data.accounts, 'data.accounts', MAX_ACCOUNTS);
+  const rawBudgets = asArray(data.categoryBudgets, 'data.categoryBudgets', MAX_BUDGETS);
 
   const transactions: TransactionDTO[] = rawTxs.map((item, idx) => {
     const label = `transactions[${idx}]`;
@@ -208,6 +219,7 @@ export function validateBackupPayload(raw: unknown, now: string = nowIso()): Val
       subcategory: optStr(o.subcategory, 30, `${label}.subcategory`),
       merchant,
       payment: optStr(o.payment, 30, `${label}.payment`, '其他') || '其他',
+      toAccount: type === 'transfer' ? optStr(o.toAccount, 30, `${label}.toAccount`) : '',
       occurredAt,
       remark: optStr(o.remark, 200, `${label}.remark`),
       source: rawSource as TransactionSource,
@@ -287,7 +299,85 @@ export function validateBackupPayload(raw: unknown, now: string = nowIso()): Val
 
   const settings = rawSettings.map((item, idx) => validateSettingEntry(item, idx, now));
 
-  return { transactions, reimbursePayouts, debtRecords, merchantRules, settings };
+  const accounts: BackupAccountEntry[] = rawAccounts.map((item, idx) => {
+    const label = `accounts[${idx}]`;
+    const o = asObject(item, label);
+    const id = reqId(o.id, label);
+    const name = optStr(o.name, 30, `${label}.name`);
+    if (!name) invalid(`${label} 缺少 name`);
+    const kind: AccountKind =
+      o.kind === undefined ? 'debit' : ACCOUNT_KINDS.includes(o.kind as AccountKind) ? (o.kind as AccountKind) : invalid(`${label} kind 非法`);
+    const initialBalanceCents =
+      o.initialBalanceCents === undefined
+        ? 0
+        : typeof o.initialBalanceCents === 'number' &&
+            Number.isInteger(o.initialBalanceCents) &&
+            o.initialBalanceCents >= -MAX_AMOUNT_CENTS &&
+            o.initialBalanceCents <= MAX_AMOUNT_CENTS
+          ? o.initialBalanceCents
+          : invalid(`${label} initialBalanceCents 非法`);
+    const creditLimitCents =
+      o.creditLimitCents === undefined
+        ? 0
+        : typeof o.creditLimitCents === 'number' &&
+            Number.isInteger(o.creditLimitCents) &&
+            o.creditLimitCents >= 0 &&
+            o.creditLimitCents <= MAX_AMOUNT_CENTS
+          ? o.creditLimitCents
+          : invalid(`${label} creditLimitCents 非法`);
+    const parseDay = (v: unknown, f: string): number | null => {
+      if (v === undefined || v === null) return null;
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > 31) invalid(`${label}.${f} 非法`);
+      return v;
+    };
+    const visual = defaultAccountVisual(kind);
+    const color =
+      typeof o.color === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(o.color.trim()) ? o.color.trim() : visual.color;
+    const sortOrder =
+      o.sortOrder === undefined
+        ? idx
+        : typeof o.sortOrder === 'number' && Number.isInteger(o.sortOrder) && o.sortOrder >= -1000 && o.sortOrder <= 10000
+          ? o.sortOrder
+          : invalid(`${label} sortOrder 非法`);
+    return {
+      id,
+      name,
+      kind,
+      initialBalanceCents,
+      creditLimitCents,
+      billingDay: parseDay(o.billingDay, 'billingDay'),
+      repaymentDay: parseDay(o.repaymentDay, 'repaymentDay'),
+      icon: optStr(o.icon, 8, `${label}.icon`, visual.icon) || visual.icon,
+      color,
+      includeInNetWorth: optBool(o.includeInNetWorth, `${label}.includeInNetWorth`, true),
+      sortOrder,
+      archived: optBool(o.archived, `${label}.archived`, false),
+      createdAt: optDateTime(o.createdAt, now),
+      updatedAt: optDateTime(o.updatedAt, now),
+    };
+  });
+
+  const categoryBudgets: CategoryBudgetDTO[] = rawBudgets.map((item, idx) => {
+    const label = `categoryBudgets[${idx}]`;
+    const o = asObject(item, label);
+    const categoryId = typeof o.categoryId === 'string' ? o.categoryId.trim() : '';
+    if (!categoryId || !SAFE_CAT_ID_RE.test(categoryId)) invalid(`${label} categoryId 非法`);
+    if (
+      typeof o.monthlyBudgetCents !== 'number' ||
+      !Number.isInteger(o.monthlyBudgetCents) ||
+      o.monthlyBudgetCents < 0 ||
+      o.monthlyBudgetCents > MAX_AMOUNT_CENTS
+    ) {
+      invalid(`${label} monthlyBudgetCents 非法`);
+    }
+    return {
+      categoryId,
+      monthlyBudgetCents: o.monthlyBudgetCents,
+      updatedAt: optDateTime(o.updatedAt, now),
+    };
+  });
+
+  return { transactions, reimbursePayouts, debtRecords, merchantRules, settings, accounts, categoryBudgets };
 }
 
 /** 导出全库业务表为结构化 JSON */
@@ -319,6 +409,34 @@ export async function exportFullBackup(db: D1Database): Promise<FullBackupPayloa
     updatedAt: sqliteToIso(r.updated_at),
   }));
 
+  let accounts: BackupAccountEntry[] = [];
+  let categoryBudgets: CategoryBudgetDTO[] = [];
+  try {
+    const [accRes, budRes] = await db.batch<AccountRow | CategoryBudgetRow>([
+      db.prepare('SELECT * FROM accounts ORDER BY sort_order ASC, created_at ASC'),
+      db.prepare('SELECT category_id, monthly_budget_cents, updated_at FROM category_budgets ORDER BY category_id ASC'),
+    ]);
+    accounts = ((accRes?.results ?? []) as AccountRow[]).map((r) => ({
+      id: r.id,
+      name: r.name,
+      kind: r.kind,
+      initialBalanceCents: Number(r.initial_balance_cents ?? 0),
+      creditLimitCents: Number(r.credit_limit_cents ?? 0),
+      billingDay: r.billing_day === null || r.billing_day === undefined ? null : Number(r.billing_day),
+      repaymentDay: r.repayment_day === null || r.repayment_day === undefined ? null : Number(r.repayment_day),
+      icon: r.icon,
+      color: r.color,
+      includeInNetWorth: Number(r.include_in_net_worth ?? 1) === 1,
+      sortOrder: Number(r.sort_order ?? 0),
+      archived: Number(r.archived ?? 0) === 1,
+      createdAt: sqliteToIso(r.created_at),
+      updatedAt: sqliteToIso(r.updated_at),
+    }));
+    categoryBudgets = ((budRes?.results ?? []) as CategoryBudgetRow[]).map(budgetRowToDTO);
+  } catch {
+    /* 兼容尚未执行 0007 迁移的旧库或旧测试夹具 */
+  }
+
   return {
     format: 'ai-ledger-backup',
     version: 1,
@@ -329,6 +447,8 @@ export async function exportFullBackup(db: D1Database): Promise<FullBackupPayloa
       debtRecords,
       merchantRules,
       settings,
+      ...(accounts.length ? { accounts } : {}),
+      ...(categoryBudgets.length ? { categoryBudgets } : {}),
     },
   };
 }
@@ -360,8 +480,8 @@ export async function importFullBackup(db: D1Database, raw: unknown): Promise<Ba
         `INSERT OR IGNORE INTO transactions (
            id, amount_cents, currency, type, category, subcategory, merchant, payment, occurred_at,
            remark, source, confidence, needs_review, is_aa, aa_settled, is_reimbursable, reimburse_settled,
-           dedup_key, raw_summary, created_at, updated_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)`,
+           dedup_key, raw_summary, created_at, updated_at, to_account
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)`,
       )
       .bind(
         t.id,
@@ -385,6 +505,7 @@ export async function importFullBackup(db: D1Database, raw: unknown): Promise<Ba
         t.rawSummary,
         t.createdAt,
         t.updatedAt,
+        t.toAccount ?? '',
       ),
   );
 
@@ -426,11 +547,47 @@ export async function importFullBackup(db: D1Database, raw: unknown): Promise<Ba
       .bind(s.key, s.value, s.updatedAt),
   );
 
+  const accountStmts = valid.accounts.map((a) =>
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO accounts (
+           id, name, kind, initial_balance_cents, credit_limit_cents, billing_day, repayment_day,
+           icon, color, include_in_net_worth, sort_order, archived, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)`,
+      )
+      .bind(
+        a.id,
+        a.name,
+        a.kind,
+        a.initialBalanceCents,
+        a.creditLimitCents,
+        a.billingDay,
+        a.repaymentDay,
+        a.icon,
+        a.color,
+        a.includeInNetWorth ? 1 : 0,
+        a.sortOrder,
+        a.archived ? 1 : 0,
+        a.createdAt,
+        a.updatedAt,
+      ),
+  );
+
+  const budgetStmts = valid.categoryBudgets.map((b) =>
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO category_budgets (category_id, monthly_budget_cents, updated_at) VALUES (?1, ?2, ?3)`,
+      )
+      .bind(b.categoryId, b.monthlyBudgetCents, b.updatedAt),
+  );
+
   const txRes = await runChunkedInsertOrIgnore(db, txStmts);
   const payRes = await runChunkedInsertOrIgnore(db, payoutStmts);
   const debtRes = await runChunkedInsertOrIgnore(db, debtStmts);
   const ruleRes = await runChunkedInsertOrIgnore(db, ruleStmts);
   const setRes = await runChunkedInsertOrIgnore(db, settingStmts);
+  const accRes = accountStmts.length ? await runChunkedInsertOrIgnore(db, accountStmts) : null;
+  const budRes = budgetStmts.length ? await runChunkedInsertOrIgnore(db, budgetStmts) : null;
 
   const imported: BackupImportCounts = {
     transactions: txRes.imported,
@@ -438,6 +595,8 @@ export async function importFullBackup(db: D1Database, raw: unknown): Promise<Ba
     debtRecords: debtRes.imported,
     merchantRules: ruleRes.imported,
     settings: setRes.imported,
+    ...(accRes ? { accounts: accRes.imported } : {}),
+    ...(budRes ? { categoryBudgets: budRes.imported } : {}),
   };
   const skipped: BackupImportCounts = {
     transactions: txRes.skipped,
@@ -445,6 +604,8 @@ export async function importFullBackup(db: D1Database, raw: unknown): Promise<Ba
     debtRecords: debtRes.skipped,
     merchantRules: ruleRes.skipped,
     settings: setRes.skipped,
+    ...(accRes ? { accounts: accRes.skipped } : {}),
+    ...(budRes ? { categoryBudgets: budRes.skipped } : {}),
   };
 
   return { ok: true, imported, skipped };

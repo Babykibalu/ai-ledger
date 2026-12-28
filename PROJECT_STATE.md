@@ -11,7 +11,8 @@ iPhone 快捷指令 + AI 自动记账 PWA。技术栈：Cloudflare Workers + Hon
 | 3 | 前端 PWA（`web/`）：登录、账单列表、录入、统计图、待审核、设置/主题、离线同步、manifest/SW | ✅ 完成 |
 | 4 | 文档与上线准备（部署指南、快捷指令、维护说明） | ✅ 完成 |
 | v0.4 | 登录防爆破与安全头、全库 JSON 备份/幂等导入、IndexedDB 离线可读缓存 + SW Cache-First、3 秒速记算账抽屉与 iOS 手感、债务聚合/订阅查询加固 | ✅ 完成 |
-| v0.5 | 多模态截图直传识账、规则/Apple Pay 短路、借还自动分流与预算预警、AI 管家 Function Calling 跨月查询 + SSE 流式对话、微信/支付宝 CSV 智能导入、快捷指令一键撤销 | 🚧 进行中 |
+| v0.5 | 多模态截图直传识账、规则/Apple Pay 短路、借还自动分流与预算预警、AI 管家 Function Calling 跨月查询 + SSE 流式对话、微信/支付宝 CSV 智能导入、快捷指令一键撤销 | ✅ 完成 |
+| v0.6 | 云端资产账户与净资产、双向转账（`toAccount`）、分类月预算、极简矢量/Emoji 图标体系、流水左滑快操、统计页轻分栏、自定义分类管理、AI 管家账户与预算查询 | 🚧 进行中 |
 
 ## 目录约定
 
@@ -63,6 +64,14 @@ dist/web/     前端构建产物（Worker assets 目录，git 忽略）
 | POST/PATCH/DELETE | `/api/reimbursements/payouts[/:id]` | App | `Create/UpdateReimbursePayoutInput` | `ReimbursePayoutDTO` / `{ ok: true }` |
 | GET | `/api/debts` | App | — | `DebtSummaryResponse`（独立借还账本按人余额汇总及流水） |
 | POST/PATCH/DELETE | `/api/debts/records[/:id]` | App | `Create/UpdateDebtRecordInput` | `DebtRecordDTO` / `{ ok: true }` |
+| GET | `/api/accounts` | App | — | `AccountsSummaryResponse`（各账户实时余额、总资产/总负债/净资产） |
+| POST | `/api/accounts` | App | `CreateAccountInput` | `AccountDTO`（201） |
+| PATCH | `/api/accounts/:id` | App | `UpdateAccountInput` | `AccountDTO` |
+| DELETE | `/api/accounts/:id` | App | — | `{ ok: true }` |
+| POST | `/api/accounts/sync-from-history` | App | — | `{ created: number; items: AccountDTO[] }`（从历史流水 payment 幂等同步建户） |
+| GET | `/api/budgets` | App | — | `{ items: CategoryBudgetDTO[] }`（按分类设置的月预算列表） |
+| PUT | `/api/budgets/:categoryId` | App | `{ monthlyBudgetCents: number }` | `CategoryBudgetDTO` |
+| DELETE | `/api/budgets/:categoryId` | App | — | `{ ok: true }` |
 | GET | `/api/subscriptions` | App | — | `{ items: SubscriptionAlert[] }` |
 | GET | `/api/rules` | App | — | `{ items: MerchantRuleDTO[] }` |
 | DELETE | `/api/rules/:id` | App | — | `{ ok: true }` |
@@ -82,11 +91,13 @@ dist/web/     前端构建产物（Worker assets 目录，git 忽略）
 - AI 解析失败/额度超限（`ai_usage_daily`，上限 `DAILY_AI_LIMIT`）时降级 `fallback`（正则 + merchant_rules），并 `needsReview=true`。
 - 开发期 CORS 不需要（Vite 代理 `/api` → 8787）。
 
-## 数据库（migrations/0001_init.sql ~ 0006_v04_hardening.sql）
+## 数据库（migrations/0001_init.sql ~ 0007_accounts_budgets.sql）
 
 | 表 | 说明 |
 | :-- | :-- |
-| `transactions` | 账单。`type` CHECK(expense/income/transfer/refund)；`dedup_key` UNIQUE；`0002_reimbursable.sql` 增量追加 `is_reimbursable` / `reimburse_settled` 及联合索引 `idx_transactions_reimbursable`；`0006_v04_hardening.sql` 新增复合索引 `idx_transactions_occurred_type_reimb(occurred_at, type, is_reimbursable)`；`category` 存分类 id |
+| `transactions` | 账单。`type` CHECK(expense/income/transfer/refund)；`dedup_key` UNIQUE；`0002_reimbursable.sql` 增量追加 `is_reimbursable` / `reimburse_settled` 及联合索引 `idx_transactions_reimbursable`；`0006_v04_hardening.sql` 新增复合索引 `idx_transactions_occurred_type_reimb(occurred_at, type, is_reimbursable)`；`0007_accounts_budgets.sql` 增量追加双向转账目标账户列 `to_account`；`category` 存分类 id |
+| `accounts` | 云端资产账户表（`0007_accounts_budgets.sql`），`kind` 支持 `ewallet/debit/credit/cash/investment`，记录期初余额、信用卡额度/账单日/还款日、是否计入净资产与排序，结合流水实时核算各账户余额与净资产 |
+| `category_budgets` | 分类月预算表（`0007_accounts_budgets.sql`），主键 `category_id`，记录单分类 `monthly_budget_cents`，供月报超支预警与 AI 管家查询 |
 | `reimburse_payouts` | 独立报销到账表（`0003_reimburse_payouts.sql`），与可报销消费共同核算报销池余额，不计入月/年收入；`0004_reimburse_backfill.sql` 幂等回溯历史报销记录 |
 | `debt_records` | 独立借还 / AA 往来账本（`0005_debt_records.sql`），`direction` CHECK(lend/repay/borrow/return)，按人 SQL 全量聚合净余额，不计入月/年收支 |
 | `merchant_rules` | 商户→分类学习规则，`merchant_pattern` UNIQUE，`hit_count` 命中次数 |

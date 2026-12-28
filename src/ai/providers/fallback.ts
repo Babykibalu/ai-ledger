@@ -703,9 +703,101 @@ async function dbEnhancedLocalChat(ctx: ChatContext): Promise<ChatResult> {
     }
   }
 
+  // 2.5) 资产账户余额 / 净资产 / 分类月预算
+  const askAccounts = /净资产|总资产|总负债|银行卡余额|账户余额|各卡还剩|卡里还有|余额还有|余额多少|信用卡账单|额度/.test(q);
+  const askCatBudgets =
+    /分类预算|子预算|各项预算/.test(q) ||
+    (Boolean(category) && /预算|还能花|超支|剩多少/.test(q));
+  if (askAccounts || askCatBudgets) {
+    const scope = askAccounts && askCatBudgets ? 'all' : askAccounts ? 'accounts' : 'budgets';
+    const targetMonth = periods.month ?? ctx.month;
+    const args = { scope, month: targetMonth, excludeReimbursable };
+    ctx.callbacks?.onTool?.(previewToolLabel('query_accounts_and_budgets', args, ctx.customCategories));
+    const res = await executeAssistantTool(db, 'query_accounts_and_budgets', args, ctx.customCategories);
+    links.push(...res.links);
+    const data = res.data as {
+      accounts?: {
+        unavailable?: boolean;
+        message?: string;
+        totalAssetsYuan?: number;
+        totalLiabilitiesYuan?: number;
+        netWorthYuan?: number;
+        items?: Array<{ name: string; balanceYuan: number; kind: string }>;
+      };
+      budgets?: {
+        unavailable?: boolean;
+        message?: string;
+        month?: string;
+        items?: Array<{
+          categoryId: string;
+          category: string;
+          budgetYuan: number;
+          spentYuan: number;
+          remainingYuan: number;
+          usedPct: number;
+          overBudget: boolean;
+        }>;
+      };
+    };
+
+    if (askAccounts && data.accounts) {
+      if (data.accounts.unavailable) {
+        parts.push(data.accounts.message ?? '暂未查询到资产账户数据。');
+      } else if (!data.accounts.items?.length) {
+        parts.push('当前尚未登记资产账户，可在「设置 → 资产账户管理」一键同步历史银行卡。');
+      } else {
+        const net = Number(data.accounts.netWorthYuan ?? 0);
+        const assets = Number(data.accounts.totalAssetsYuan ?? 0);
+        const liab = Number(data.accounts.totalLiabilitiesYuan ?? 0);
+        const topAccs = data.accounts.items
+          .slice(0, 6)
+          .map((a) => `${a.name} ${a.balanceYuan < 0 ? '-' : ''}${fmtYuanNum(Math.abs(a.balanceYuan))}`)
+          .join('、');
+        parts.push(
+          `当前净资产 ${net < 0 ? '-' : ''}${fmtYuanNum(Math.abs(net))}（总资产 ${fmtYuanNum(assets)}，总负债 ${fmtYuanNum(liab)}）。各账户余额：${topAccs}。`,
+        );
+      }
+    }
+
+    if (askCatBudgets && data.budgets) {
+      if (data.budgets.unavailable) {
+        parts.push(data.budgets.message ?? '暂未查询到分类预算数据。');
+      } else {
+        const bItems = data.budgets.items ?? [];
+        const targetItem = category ? bItems.find((b) => b.categoryId === category) : undefined;
+        if (category && targetItem) {
+          parts.push(
+            targetItem.overBudget
+              ? `${targetMonth} ${targetItem.category}预算 ${fmtYuanNum(targetItem.budgetYuan)}，已花 ${fmtYuanNum(targetItem.spentYuan)}（${targetItem.usedPct}%），已超支 ${fmtYuanNum(Math.abs(targetItem.remainingYuan))}。`
+              : `${targetMonth} ${targetItem.category}预算 ${fmtYuanNum(targetItem.budgetYuan)}，已花 ${fmtYuanNum(targetItem.spentYuan)}（${targetItem.usedPct}%），剩余 ${fmtYuanNum(targetItem.remainingYuan)}。`,
+          );
+        } else if (category && !targetItem) {
+          const catSpent = ctx.stats.categories.find((c) => c.category === category)?.amountCents ?? 0;
+          parts.push(
+            `尚未给「${categoryName(category, ctx.customCategories)}」设置单独的分类月预算（${targetMonth} 已花 ${y(catSpent)}），可在「设置 → 分类月预算」中添加。`,
+          );
+        } else if (!bItems.length) {
+          parts.push('当前尚未设置分类月预算，可在「设置 → 分类月预算」按大类配置预算上限。');
+        } else {
+          const lines = bItems
+            .slice(0, 6)
+            .map((b) =>
+              b.overBudget
+                ? `${b.category} 已花 ${fmtYuanNum(b.spentYuan)}/${fmtYuanNum(b.budgetYuan)}（超支 ${fmtYuanNum(Math.abs(b.remainingYuan))}）`
+                : `${b.category} 已花 ${fmtYuanNum(b.spentYuan)}/${fmtYuanNum(b.budgetYuan)}（剩 ${fmtYuanNum(b.remainingYuan)}）`,
+            )
+            .join('；');
+          parts.push(`${targetMonth} 分类预算进度：${lines}。`);
+        }
+      }
+    }
+  }
+
   // 3) 跨月 / 整年 / 关键词 / 分类精确查账
   const needTxQuery =
     !periods.comparePair &&
+    !askAccounts &&
+    !askCatBudgets &&
     (Boolean(keyword) || Boolean(periods.year) || (Boolean(periods.month) && periods.month !== ctx.month) || (Boolean(category) && /多少|一共|花了|明细|统计|最大/.test(q)) || /最大一笔|最贵|大额/.test(q));
   if (needTxQuery) {
     const args: Record<string, unknown> = {

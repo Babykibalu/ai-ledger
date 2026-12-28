@@ -101,6 +101,7 @@ export async function normalizeCreateInput(
     subcategory: str(i.subcategory, 30) ?? '',
     merchant,
     payment: str(i.payment, 30) || '其他',
+    toAccount: resolvedType === 'transfer' ? (str(i.toAccount, 30) ?? '') : '',
     occurredAt,
     remark: resolvedRemark,
     source: txSource(i.source) ?? defaultSource,
@@ -128,6 +129,8 @@ export function normalizeUpdateInput(raw: Record<string, unknown>, custom: Custo
     out.merchant = cleanMerchantName(i.merchant);
   }
   if (i.payment !== undefined) out.payment = str(i.payment, 30) || '其他';
+  if (i.toAccount !== undefined) out.toAccount = str(i.toAccount, 30) ?? '';
+  if (out.type !== undefined && out.type !== 'transfer') out.toAccount = '';
   if (i.occurredAt !== undefined) {
     if (typeof i.occurredAt !== 'string') throw new HttpError(400, 'occurredAt 必须是字符串', 'INVALID_FIELD');
     out.occurredAt = normalizeOccurredAt(i.occurredAt, nowIso());

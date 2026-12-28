@@ -614,6 +614,45 @@ html[data-skin="midnight"] {
     transform: scale(0.96);
     opacity: 0.92;
   }
+
+  /* 流水行 iOS 左滑快操容器 */
+  .swipe-row {
+    position: relative;
+    overflow: hidden;
+    touch-action: pan-y;
+  }
+  .swipe-row-actions {
+    position: absolute;
+    inset: 0 0 0 auto;
+    display: flex;
+    align-items: stretch;
+    gap: 4px;
+    padding: 6px 8px 6px 4px;
+    background: color-mix(in srgb, var(--card-soft) 92%, var(--card));
+  }
+  .swipe-row-foreground {
+    position: relative;
+    z-index: 1;
+    background: var(--card);
+    will-change: transform;
+  }
+  .swipe-action-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    width: 58px;
+    border-radius: 14px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.1;
+    transition: transform 0.12s ease, opacity 0.12s ease;
+    touch-action: manipulation;
+  }
+  .swipe-action-btn:active:enabled {
+    transform: scale(0.94);
+  }
 }
 
 /* 防止 iOS Safari / PWA 点击 < 16px 输入框时自动放大页面 */

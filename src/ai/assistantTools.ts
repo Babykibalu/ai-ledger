@@ -8,11 +8,15 @@ import { getDebtSummary } from '../db/debts';
 import { getReimbursePoolSummary, listReimbursePayouts } from '../db/reimbursements';
 import { monthAggregates, yearAggregates } from '../db/transactions';
 import { computeSubscriptions } from '../services/stats';
-import { isValidMonth, isValidYear, monthRange, shiftMonth, yearRange } from '../utils/time';
+import { currentMonth, isValidMonth, isValidYear, monthRange, shiftMonth, yearRange } from '../utils/time';
 import type { AssistantLinkItem } from './interface';
 import { categoryName } from './prompts';
 
-export type AssistantToolName = 'query_transactions' | 'compare_periods' | 'query_special_ledgers';
+export type AssistantToolName =
+  | 'query_transactions'
+  | 'compare_periods'
+  | 'query_special_ledgers'
+  | 'query_accounts_and_budgets';
 
 export interface ToolExecutionResult {
   toolLabel: string;
@@ -419,6 +423,217 @@ async function runQuerySpecialLedgers(
   };
 }
 
+interface AccountSqlRow {
+  id: string;
+  name: string;
+  kind: string;
+  initial_balance_cents: number;
+  credit_limit_cents: number;
+  billing_day: number | null;
+  repayment_day: number | null;
+  include_in_net_worth: number;
+  archived: number;
+}
+
+interface CategoryBudgetSqlRow {
+  category_id: string;
+  monthly_budget_cents: number;
+}
+
+async function runQueryAccountsAndBudgets(
+  db: D1Database,
+  args: Record<string, unknown>,
+  custom: CustomCategory[],
+): Promise<ToolExecutionResult> {
+  const scopeRaw = cleanStr(args.scope, 20);
+  const scope = scopeRaw && ['all', 'accounts', 'budgets'].includes(scopeRaw) ? scopeRaw : 'all';
+  const rawMonth = cleanStr(args.month, 10);
+  const month = rawMonth && isValidMonth(rawMonth) ? rawMonth : currentMonth();
+  const excludeReimbursable = cleanBool(args.excludeReimbursable);
+
+  const needAccounts = scope === 'all' || scope === 'accounts';
+  const needBudgets = scope === 'all' || scope === 'budgets';
+
+  const data: Record<string, unknown> = { scope, month, excludeReimbursable };
+  const links: AssistantLinkItem[] = [];
+
+  if (needAccounts) {
+    try {
+      const accRes = await db
+        .prepare(
+          `SELECT id, name, kind, initial_balance_cents, credit_limit_cents, billing_day, repayment_day, include_in_net_worth, archived
+           FROM accounts
+           WHERE archived = 0
+           ORDER BY sort_order ASC, created_at ASC`,
+        )
+        .all<AccountSqlRow>();
+      const accounts = accRes.results ?? [];
+
+      const deltaByName = new Map<string, number>();
+      const addDelta = (rawName: string | null | undefined, cents: number) => {
+        const key = String(rawName ?? '').trim();
+        if (!key || !Number.isFinite(cents)) return;
+        deltaByName.set(key, (deltaByName.get(key) ?? 0) + cents);
+      };
+
+      const [txPaymentRes, txTransferInRes, reimbRes, debtRes] = await Promise.all([
+        db
+          .prepare(
+            `SELECT TRIM(payment) AS name,
+               COALESCE(SUM(CASE
+                 WHEN type IN ('income', 'refund') THEN amount_cents
+                 WHEN type IN ('expense', 'transfer') THEN -amount_cents
+                 ELSE 0
+               END), 0) AS delta_cents
+             FROM transactions
+             WHERE TRIM(payment) <> ''
+             GROUP BY TRIM(payment)`,
+          )
+          .all<{ name: string; delta_cents: number }>(),
+        db
+          .prepare(
+            `SELECT TRIM(to_account) AS name,
+               COALESCE(SUM(amount_cents), 0) AS delta_cents
+             FROM transactions
+             WHERE type = 'transfer' AND TRIM(to_account) <> ''
+             GROUP BY TRIM(to_account)`,
+          )
+          .all<{ name: string; delta_cents: number }>()
+          .catch(() => ({ results: [] as Array<{ name: string; delta_cents: number }> })),
+        db
+          .prepare(
+            `SELECT TRIM(payment) AS name, COALESCE(SUM(amount_cents), 0) AS delta_cents
+             FROM reimburse_payouts
+             WHERE TRIM(payment) <> ''
+             GROUP BY TRIM(payment)`,
+          )
+          .all<{ name: string; delta_cents: number }>()
+          .catch(() => ({ results: [] as Array<{ name: string; delta_cents: number }> })),
+        db
+          .prepare(
+            `SELECT TRIM(payment) AS name,
+               COALESCE(SUM(CASE
+                 WHEN direction IN ('repay', 'borrow') THEN amount_cents
+                 WHEN direction IN ('lend', 'return') THEN -amount_cents
+                 ELSE 0
+               END), 0) AS delta_cents
+             FROM debt_records
+             WHERE TRIM(payment) <> ''
+             GROUP BY TRIM(payment)`,
+          )
+          .all<{ name: string; delta_cents: number }>()
+          .catch(() => ({ results: [] as Array<{ name: string; delta_cents: number }> })),
+      ]);
+
+      for (const r of txPaymentRes.results ?? []) addDelta(r.name, Number(r.delta_cents ?? 0));
+      for (const r of txTransferInRes.results ?? []) addDelta(r.name, Number(r.delta_cents ?? 0));
+      for (const r of reimbRes.results ?? []) addDelta(r.name, Number(r.delta_cents ?? 0));
+      for (const r of debtRes.results ?? []) addDelta(r.name, Number(r.delta_cents ?? 0));
+
+      let totalAssetsCents = 0;
+      let totalLiabilitiesCents = 0;
+      const items = accounts.map((a) => {
+        const balanceCents = Number(a.initial_balance_cents ?? 0) + (deltaByName.get(a.name.trim()) ?? 0);
+        const includeInNetWorth = a.include_in_net_worth === 1;
+        if (includeInNetWorth) {
+          if (balanceCents >= 0) totalAssetsCents += balanceCents;
+          else totalLiabilitiesCents += -balanceCents;
+        }
+        return {
+          name: a.name,
+          kind: a.kind,
+          balanceCents,
+          balanceYuan: yuan(balanceCents),
+          ...(Number(a.credit_limit_cents ?? 0) > 0 ? { creditLimitYuan: yuan(Number(a.credit_limit_cents)) } : {}),
+          ...(a.billing_day != null ? { billingDay: a.billing_day } : {}),
+          ...(a.repayment_day != null ? { repaymentDay: a.repayment_day } : {}),
+          includeInNetWorth,
+        };
+      });
+
+      const netWorthCents = totalAssetsCents - totalLiabilitiesCents;
+      data.accounts = {
+        totalAssetsCents,
+        totalAssetsYuan: yuan(totalAssetsCents),
+        totalLiabilitiesCents,
+        totalLiabilitiesYuan: yuan(totalLiabilitiesCents),
+        netWorthCents,
+        netWorthYuan: yuan(netWorthCents),
+        count: items.length,
+        items,
+      };
+    } catch {
+      data.accounts = { unavailable: true, message: '资产账户表尚未初始化，请先应用数据库迁移或前往设置同步账户' };
+    }
+  }
+
+  if (needBudgets) {
+    try {
+      const [budgetRes, agg] = await Promise.all([
+        db
+          .prepare(
+            `SELECT category_id, monthly_budget_cents
+             FROM category_budgets
+             WHERE monthly_budget_cents > 0
+             ORDER BY monthly_budget_cents DESC`,
+          )
+          .all<CategoryBudgetSqlRow>(),
+        monthAggregates(db, month, excludeReimbursable),
+      ]);
+      const spentMap = new Map(agg.categories.map((c) => [c.category, c.amountCents]));
+      const items = (budgetRes.results ?? [])
+        .map((b) => {
+          const budgetCents = Number(b.monthly_budget_cents ?? 0);
+          const spentCents = spentMap.get(b.category_id) ?? 0;
+          const remainingCents = budgetCents - spentCents;
+          const usedPct = budgetCents > 0 ? Math.round((spentCents / budgetCents) * 1000) / 10 : 0;
+          const overBudget = spentCents > budgetCents;
+          return {
+            categoryId: b.category_id,
+            category: categoryName(b.category_id, custom),
+            budgetCents,
+            budgetYuan: yuan(budgetCents),
+            spentCents,
+            spentYuan: yuan(spentCents),
+            remainingCents,
+            remainingYuan: yuan(remainingCents),
+            usedPct,
+            overBudget,
+          };
+        })
+        .sort((x, y) => y.usedPct - x.usedPct);
+
+      data.budgets = {
+        month,
+        excludeReimbursable,
+        count: items.length,
+        overBudgetCount: items.filter((i) => i.overBudget).length,
+        items,
+      };
+
+      const topWatch = items.find((i) => i.overBudget) ?? items[0];
+      if (topWatch && topWatch.spentCents > 0) {
+        links.push({
+          label: topWatch.overBudget ? `查看${topWatch.category}超支明细` : `查看${topWatch.category}明细`,
+          month,
+          category: topWatch.categoryId,
+        });
+      }
+    } catch {
+      data.budgets = { unavailable: true, month, message: '分类预算表尚未初始化' };
+    }
+  }
+
+  const toolLabel =
+    scope === 'accounts'
+      ? '🔍 正在查询账户余额与净资产…'
+      : scope === 'budgets'
+        ? `🔍 正在查询 ${month} 分类预算进度…`
+        : '🔍 正在查询账户余额与分类预算…';
+
+  return { toolLabel, data, links };
+}
+
 export function previewToolLabel(name: string, args: Record<string, unknown>, custom: CustomCategory[]): string {
   if (name === 'query_transactions') {
     const window = resolveTimeWindow(args);
@@ -439,6 +654,12 @@ export function previewToolLabel(name: string, args: Record<string, unknown>, cu
     if (s === 'subscriptions') return '📒 正在查询周期订阅账单…';
     return '📒 正在查询报销池、借还与订阅…';
   }
+  if (name === 'query_accounts_and_budgets') {
+    const s = cleanStr(args.scope, 20);
+    if (s === 'accounts') return '🔍 正在查询账户余额与净资产…';
+    if (s === 'budgets') return '🔍 正在查询分类预算进度…';
+    return '🔍 正在查询账户余额与分类预算…';
+  }
   return '🔍 正在查询账本数据…';
 }
 
@@ -451,6 +672,7 @@ export async function executeAssistantTool(
   if (name === 'query_transactions') return runQueryTransactions(db, args, custom);
   if (name === 'compare_periods') return runComparePeriods(db, args, custom);
   if (name === 'query_special_ledgers') return runQuerySpecialLedgers(db, args);
+  if (name === 'query_accounts_and_budgets') return runQueryAccountsAndBudgets(db, args, custom);
   return {
     toolLabel: '🔍 未知查询工具',
     data: { error: `不支持的工具：${name}` },
@@ -513,6 +735,22 @@ function rawToolSpecs(custom: CustomCategory[]): RawToolSpec[] {
             enum: ['all', 'reimburse', 'debts', 'subscriptions'],
             description: '查询范围：all（全部）、reimburse（报销池）、debts（借还按人明细）、subscriptions（周期订阅）',
           },
+        },
+      },
+    },
+    {
+      name: 'query_accounts_and_budgets',
+      description: '查询各资产账户（银行卡/微信/支付宝/信用卡等）实时余额、总资产、总负债与净资产，以及指定月份各分类月预算的已用金额、剩余/超支状态。',
+      parameters: {
+        type: 'object',
+        properties: {
+          scope: {
+            type: 'string',
+            enum: ['all', 'accounts', 'budgets'],
+            description: '查询范围：all（账户+分类预算）、accounts（仅账户与净资产）、budgets（仅分类预算进度）',
+          },
+          month: { type: 'string', description: '查询分类预算的月份，格式 YYYY-MM，默认当月' },
+          excludeReimbursable: { type: 'boolean', description: '计算分类预算已用支出时是否剔除可报销垫付' },
         },
       },
     },

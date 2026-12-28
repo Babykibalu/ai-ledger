@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode, type TouchEvent } from 'react';
-import { ArrowLeft, CreditCard, RotateCcw, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CreditCard, RotateCcw, X } from 'lucide-react';
 import { getCategoriesForType, getDefaultCategoryForType, getSubcategories, resolveCategory } from '@shared/categories';
 import type { CreateTransactionInput, CustomCategory, TransactionDTO, TransactionType } from '@shared/types';
 import { ApiRequestError, createTransaction, deleteTransaction, updateTransaction } from '../api/client';
@@ -13,6 +13,7 @@ import {
   saveLastPayment,
   type QuickTemplate,
 } from '../utils/quickTemplates';
+import { CategoryIcon } from './CategoryIcon';
 
 export const types: Record<TransactionType, string> = {
   expense: '支出',
@@ -182,6 +183,7 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
   const [category, setCategory] = useState(t?.category ?? 'food');
   const [sub, setSub] = useState(t?.subcategory ?? '');
   const [payment, setPayment] = useState(() => t?.payment || loadLastPayment());
+  const [toAccount, setToAccount] = useState(() => t?.toAccount ?? '');
   const [bankCards, setBankCards] = useState<string[]>(() => loadBankCards());
   const [newCard, setNewCard] = useState('');
   const [occurredAtLocal, setOccurredAtLocal] = useState(() => toDateTimeLocalValue(t?.occurredAt));
@@ -283,6 +285,7 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
       category,
       subcategory: sub,
       payment: finalPayment,
+      toAccount: txType === 'transfer' ? toAccount.trim() : '',
       occurredAt: fromDateTimeLocalValue(occurredAtLocal),
       remark,
       isAA: aa,
@@ -303,7 +306,7 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
                 (active
                   ? 'border-accent bg-[var(--accent-soft)] text-accent'
                   : 'border-line bg-[var(--card-soft)] text-ink hover:border-accent')}>
-              <span aria-hidden="true">{cat.icon}</span>
+              <CategoryIcon categoryId={cat.id} color={cat.color} emoji={cat.icon} size="xs" />
               <span>{tpl.subcategory || cat.name}</span>
               <span className="text-[10px] text-muted">· {tpl.payment}</span>
               {tpl.isReimbursable && <span className="rounded bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300">报</span>}
@@ -377,11 +380,11 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
                   if (preferred) setPayment(preferred);
                 }
               }}
-              className={'inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ' +
+              className={'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ' +
                 (active
                   ? 'border-accent bg-accent text-white'
                   : 'border-line bg-[var(--card-soft)] text-ink hover:border-[var(--border-strong)]')}>
-              <span aria-hidden="true">{c.icon}</span>
+              <CategoryIcon categoryId={c.id} color={active ? '#ffffff' : c.color} emoji={c.icon} size="xs" />
               <span>{c.name}</span>
             </button>;
           })}
@@ -411,7 +414,7 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
 
       <div className="col-span-2 space-y-2">
         <span className="block text-xs font-medium text-muted">
-          支付方式{bankSelected && payment !== '银行卡' ? `（当前：${payment}）` : ''}
+          {txType === 'transfer' ? '转出账户' : '支付方式'}{bankSelected && payment !== '银行卡' ? `（当前：${payment}）` : ''}
         </span>
         <div className="flex flex-wrap gap-1.5">
           {BASE_PAYMENTS.map(p => {
@@ -459,6 +462,26 @@ export function EntryForm({ transaction: t, customCategories = [], busy, onSave 
           </div>
         </div>}
       </div>
+
+      {txType === 'transfer' && <div className="col-span-2 space-y-2">
+        <span className="flex items-center gap-1.5 text-xs font-medium text-muted">
+          <ArrowRight size={13} className="text-accent" aria-hidden="true" />
+          <span>转入账户（双向转账目标{toAccount ? `：${toAccount}` : '，选填'}）</span>
+        </span>
+        <div className="flex flex-wrap gap-1.5">
+          {[...BASE_PAYMENTS.filter(p => p !== '银行卡'), ...bankCards].map(acc => {
+            const active = toAccount === acc;
+            return <button key={acc} type="button" aria-pressed={active}
+              onClick={() => setToAccount(active ? '' : acc)}
+              className={'rounded-full border px-3 py-1 text-xs font-medium transition-colors ' +
+                (active
+                  ? 'border-accent bg-accent text-white'
+                  : 'border-line bg-[var(--card-soft)] text-ink hover:border-[var(--border-strong)]')}>
+              {acc}
+            </button>;
+          })}
+        </div>
+      </div>}
 
       <div className="col-span-2 space-y-1.5">
         <label htmlFor="entry-merchant" className="block text-xs font-medium text-muted">商户或事项（选填）</label>
@@ -514,17 +537,18 @@ export interface EditSheetProps {
   transaction: TransactionDTO;
   customCategories?: readonly CustomCategory[];
   isOnline?: boolean;
+  initialRefundMode?: boolean;
   onEnqueueOffline?: (input: CreateTransactionInput) => unknown;
   onClose: () => void;
   onChanged: () => void;
   onToast?: (message: string) => void;
 }
 
-export function EditSheet({ transaction, customCategories = [], isOnline = navigator.onLine, onEnqueueOffline, onClose, onChanged, onToast }: EditSheetProps) {
+export function EditSheet({ transaction, customCategories = [], isOnline = navigator.onLine, initialRefundMode = false, onEnqueueOffline, onClose, onChanged, onToast }: EditSheetProps) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [refundMode, setRefundMode] = useState(false);
+  const [refundMode, setRefundMode] = useState(initialRefundMode && transaction.type === 'expense');
   const [refundAmount, setRefundAmount] = useState(() => centsToYuan(transaction.amountCents));
   const [refundTime, setRefundTime] = useState(() => toDateTimeLocalValue());
   const [refundPayment, setRefundPayment] = useState(transaction.payment || '微信支付');
@@ -607,13 +631,16 @@ export function EditSheet({ transaction, customCategories = [], isOnline = navig
   return <Sheet title={refundMode ? '记录原消费退款' : '编辑流水'} busy={busy} onClose={onClose}>
     {refundMode ? <form className="space-y-4 text-sm" onSubmit={e => { e.preventDefault(); void submitRefund(); }}>
       <div className="inset-surface flex items-center justify-between gap-3 border border-line p-3">
-        <div className="min-w-0">
-          <div className="text-[11px] text-muted">原消费记录（将自动冲销对应分类）</div>
-          <strong className="mt-0.5 block truncate text-sm font-semibold text-ink">
-            {origCat.icon} {transaction.merchant || origCat.name}
-          </strong>
-          <div className="text-xs text-muted">
-            {origCat.name}{transaction.subcategory ? ` / ${transaction.subcategory}` : ''} · {transaction.occurredAt.slice(0, 10)}
+        <div className="flex min-w-0 items-center gap-2.5">
+          <CategoryIcon categoryId={transaction.category} color={origCat.color} emoji={origCat.icon} tx={transaction} size="sm" />
+          <div className="min-w-0">
+            <div className="text-[11px] text-muted">原消费记录（将自动冲销对应分类）</div>
+            <strong className="mt-0.5 block truncate text-sm font-semibold text-ink">
+              {transaction.merchant || origCat.name}
+            </strong>
+            <div className="text-xs text-muted">
+              {origCat.name}{transaction.subcategory ? ` / ${transaction.subcategory}` : ''} · {transaction.occurredAt.slice(0, 10)}
+            </div>
           </div>
         </div>
         <b className="num-inline shrink-0 text-sm font-semibold text-ink">

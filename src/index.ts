@@ -1,7 +1,9 @@
 import { Hono } from 'hono';
 import type { AppEnv } from './env';
 import { authRoutes } from './routes/auth';
+import { accountsRoutes } from './routes/accounts';
 import { backupRoutes } from './routes/backup';
+import { budgetRoutes } from './routes/budgets';
 import { importRoutes } from './routes/import';
 import { ingestRoutes } from './routes/ingest';
 import { transactionRoutes } from './routes/transactions';
@@ -48,6 +50,8 @@ app.onError((err, c) => {
 app.get('/health', (c) => c.json({ ok: true }));
 app.get('/robots.txt', (c) => c.text('User-agent: *\nDisallow: /'));
 app.route('/api/auth', authRoutes);
+app.route('/api/accounts', accountsRoutes);
+app.route('/api/budgets', budgetRoutes);
 app.route('/api/backup', backupRoutes);
 app.route('/api/import', importRoutes);
 app.route('/api/ingest', ingestRoutes);

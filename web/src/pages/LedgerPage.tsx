@@ -7,13 +7,15 @@ import type {
   ReimbursePayoutDTO, ReimburseSummaryResponse, StatsResponse, TransactionDTO, TransactionType,
 } from '@shared/types';
 import { resolveCategory } from '@shared/categories';
-import { getDebtSummary, getReimburseSummary, getStats, listTransactions, updateTransaction } from '../api/client';
+import { deleteTransaction, getDebtSummary, getReimburseSummary, getStats, listTransactions, updateTransaction } from '../api/client';
 import { BudgetRing } from '../components/BudgetRing';
+import { CategoryIcon } from '../components/CategoryIcon';
 import { DEBT_DIRECTION_META, DebtRecordSheet } from '../components/DebtRecordSheet';
+import { EditSheet } from '../components/EditSheet';
 import { MoneyDisplay } from '../components/MoneyDisplay';
 import { ReimbursePayoutSheet } from '../components/ReimbursePayoutSheet';
+import { SwipeTxRow } from '../components/SwipeTxRow';
 import { addMonths, dateKey, formatMoney as money, groupByDate } from '../utils/format';
-import { resolveTransactionIcon } from '../utils/icons';
 import { seedQuickTemplatesFromTransactions } from '../utils/quickTemplates';
 
 type OfflineQueueItem = CreateTransactionInput & { id: string };
@@ -121,6 +123,8 @@ export function LedgerPage(props: LedgerPageProps) {
     suggestedAmountCents?: number;
   }>({ open: false });
   const [saving, setSaving] = useState('');
+  const [openSwipeId, setOpenSwipeId] = useState<string | null>(null);
+  const [refundingTx, setRefundingTx] = useState<TransactionDTO>();
   const [q, setQ] = useState(searchFilter);
   const [type, setType] = useState<LedgerFilter>('');
   const [items, setItems] = useState<TransactionDTO[]>([]);
@@ -202,6 +206,7 @@ export function LedgerPage(props: LedgerPageProps) {
 
   useEffect(() => {
     const request = ++version.current;
+    setOpenSwipeId(null);
     setItems([]);
     setTotal(0);
     setFailed(false);
@@ -241,6 +246,38 @@ export function LedgerPage(props: LedgerPageProps) {
     }
   }
 
+  async function quickToggleReimbursable(tx: TransactionDTO) {
+    if (!isOnline || saving) return;
+    const next = !tx.isReimbursable;
+    setSaving(tx.id);
+    try {
+      await updateTransaction(tx.id, { isReimbursable: next });
+      setItems(old => old.map(item => item.id === tx.id ? { ...item, isReimbursable: next } : item));
+      props.onDataChanged();
+      onToast(next ? '已标记为可报销（计入报销池）' : '已取消可报销标记');
+    } catch {
+      onToast('操作失败，请检查网络后重试');
+    } finally {
+      setSaving('');
+    }
+  }
+
+  async function quickDeleteTx(tx: TransactionDTO) {
+    if (!isOnline || saving) return;
+    setSaving(tx.id);
+    try {
+      await deleteTransaction(tx.id);
+      setItems(old => old.filter(item => item.id !== tx.id));
+      setReviews(old => old.filter(item => item.id !== tx.id));
+      props.onDataChanged();
+      onToast(`已删除「${tx.merchant || '该笔流水'}」`);
+    } catch {
+      onToast('删除失败，请检查网络后重试');
+    } finally {
+      setSaving('');
+    }
+  }
+
   const summary = stats?.month === month ? stats : undefined;
   const expense = summary?.expenseCents ?? 0;
   const show = (value: number) => summary ? money(value) : '—';
@@ -248,23 +285,23 @@ export function LedgerPage(props: LedgerPageProps) {
   const overBudget = budget > 0 && expense > budget;
   const hasFilter = Boolean(q.trim() || type || paymentFilter || categoryFilter);
 
-  function renderRow(tx: TransactionDTO) {
+  function renderRow(tx: TransactionDTO, swipeable = false) {
     const cat = resolveCategory(tx.category, customCategories);
-    const icon = resolveTransactionIcon(tx, cat.icon);
     const clock = formatClock(tx.occurredAt);
     const amountColor = tx.type === 'income' || tx.type === 'refund'
       ? 'text-[var(--positive)]'
       : tx.type === 'transfer' ? 'text-muted' : 'text-ink';
     const prefix = tx.type === 'expense' ? '−' : tx.type === 'transfer' ? '' : '+';
     const showPayment = tx.payment && tx.payment !== '其他';
+    const paymentLabel = tx.type === 'transfer' && tx.toAccount
+      ? `${tx.payment} → ${tx.toAccount}`
+      : tx.payment;
 
-    return <div className="flex items-center gap-2 pr-3 transition-colors hover:bg-[var(--card-soft)]/70">
+    const inner = <div className="flex items-center gap-2 pr-3 transition-colors hover:bg-[var(--card-soft)]/70">
       <button type="button"
         className="flex min-w-0 flex-1 items-center gap-3 py-3 pl-4 pr-1 text-left"
         onClick={() => props.onSelectTransaction(tx)}>
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl text-lg"
-          style={{ backgroundColor: `${cat.color}18`, border: `1px solid ${cat.color}26` }}
-          aria-hidden="true">{icon}</span>
+        <CategoryIcon categoryId={tx.category} color={cat.color} emoji={cat.icon} tx={tx} size="md" />
         <span className="min-w-0 flex-1 space-y-0.5">
           <span className="flex items-center gap-1.5">
             <strong className="truncate text-[15px] font-medium text-ink">
@@ -279,7 +316,7 @@ export function LedgerPage(props: LedgerPageProps) {
           </span>
           <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted">
             <span className="truncate">{tx.subcategory ? `${cat.name} / ${tx.subcategory}` : cat.name}</span>
-            {showPayment && <span className="rounded-md bg-[var(--card-soft)] px-1.5 py-0.5 text-[11px]">{tx.payment}</span>}
+            {showPayment && <span className="rounded-md bg-[var(--card-soft)] px-1.5 py-0.5 text-[11px]">{paymentLabel}</span>}
             {tx.remark && tx.remark !== tx.merchant && <span className="truncate">{tx.remark}</span>}
           </span>
         </span>
@@ -291,6 +328,21 @@ export function LedgerPage(props: LedgerPageProps) {
         </span>
       </button>
     </div>;
+
+    if (!swipeable || !isOnline) return inner;
+    return <SwipeTxRow
+      id={tx.id}
+      isOpen={openSwipeId === tx.id}
+      onOpenChange={setOpenSwipeId}
+      disabled={Boolean(saving)}
+      canToggleReimbursable={tx.type === 'expense'}
+      isReimbursable={tx.isReimbursable}
+      canRefund={tx.type === 'expense'}
+      onToggleReimbursable={() => void quickToggleReimbursable(tx)}
+      onRefund={() => setRefundingTx(tx)}
+      onDelete={() => void quickDeleteTx(tx)}>
+      {inner}
+    </SwipeTxRow>;
   }
 
   return <div className="space-y-4 text-sm">
@@ -343,9 +395,7 @@ export function LedgerPage(props: LedgerPageProps) {
         {pendingItems.map(item => {
           const cat = resolveCategory(item.category, customCategories);
           return <div key={item.id} className="flex items-center gap-3 px-4 py-3">
-            <span className="flex size-9 shrink-0 items-center justify-center rounded-2xl text-base"
-              style={{ backgroundColor: `${cat.color}18`, border: `1px solid ${cat.color}26` }}
-              aria-hidden="true">{cat.icon}</span>
+            <CategoryIcon categoryId={item.category} color={cat.color} emoji={cat.icon} size="sm" />
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <strong className="truncate text-sm font-medium">{item.merchant || cat.name}</strong>
@@ -507,7 +557,7 @@ export function LedgerPage(props: LedgerPageProps) {
         const cat = resolveCategory(categoryFilter, customCategories);
         return <div className="flex items-center justify-between gap-2 rounded-2xl border border-accent/35 bg-[var(--accent-soft)] px-3.5 py-2 text-xs">
           <span className="inline-flex items-center gap-1.5 font-medium text-ink">
-            <span aria-hidden="true">{cat.icon}</span>
+            <CategoryIcon categoryId={cat.id} color={cat.color} emoji={cat.icon} size="xs" />
             <span>当前仅显示分类「{cat.name}」流水</span>
           </span>
           <button type="button" className="inline-flex items-center gap-0.5 font-semibold text-accent hover:underline"
@@ -819,7 +869,7 @@ export function LedgerPage(props: LedgerPageProps) {
             </div>
           </div>
           <div className="card ledger-divider !p-0 overflow-hidden">
-            {group.items.map(tx => <div key={tx.id}>{renderRow(tx)}</div>)}
+            {group.items.map(tx => <div key={tx.id}>{renderRow(tx, true)}</div>)}
           </div>
         </section>;
       })}
@@ -863,6 +913,16 @@ export function LedgerPage(props: LedgerPageProps) {
       suggestedAmountCents={debtSheetState.suggestedAmountCents}
       knownPeople={debtData.people.map(p => p.person)}
       onClose={() => setDebtSheetState({ open: false })}
+      onChanged={() => { setRetry(n => n + 1); props.onDataChanged(); }}
+      onToast={onToast}
+    />}
+
+    {refundingTx && <EditSheet
+      transaction={refundingTx}
+      customCategories={customCategories}
+      isOnline={isOnline}
+      initialRefundMode
+      onClose={() => setRefundingTx(undefined)}
       onChanged={() => { setRetry(n => n + 1); props.onDataChanged(); }}
       onToast={onToast}
     />}

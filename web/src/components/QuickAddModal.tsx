@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react';
 import {
-  CalendarClock, Camera, Check, CreditCard, Delete, Keyboard, MessageSquareText, ReceiptText, Tag, X,
+  ArrowRight, CalendarClock, Camera, Check, CreditCard, Delete, Keyboard, MessageSquareText, ReceiptText, Tag, X,
 } from 'lucide-react';
 import {
   getCategoriesForType, getDefaultCategoryForType, getSubcategories, resolveCategory,
@@ -17,6 +17,7 @@ import {
   getPreferredPaymentForCategory, loadLastPayment, loadQuickTemplates, recordQuickTemplate,
   saveLastPayment, type QuickTemplate,
 } from '../utils/quickTemplates';
+import { CategoryIcon } from './CategoryIcon';
 import { field, primary, Sheet, types } from './EditSheet';
 
 export interface QuickAddModalProps {
@@ -29,7 +30,7 @@ export interface QuickAddModalProps {
 }
 
 type QuickAddTab = 'manual' | 'ai';
-type ToolbarPanel = 'type' | 'time' | 'payment' | 'details' | null;
+type ToolbarPanel = 'type' | 'time' | 'payment' | 'toAccount' | 'details' | null;
 
 const TAB_STORAGE_KEY = 'ai_ledger_quick_add_tab';
 const REIMB_HINT_RE = /可报销|待报销|要报销|走报销|公司垫付|公费|报销/;
@@ -185,6 +186,7 @@ export function QuickAddModal({
   const [category, setCategory] = useState('food');
   const [sub, setSub] = useState('');
   const [payment, setPayment] = useState(() => loadLastPayment());
+  const [toAccount, setToAccount] = useState('');
   const [bankCards, setBankCards] = useState<string[]>(() => loadBankCards());
   const [newCard, setNewCard] = useState('');
   const [occurredAtLocal, setOccurredAtLocal] = useState(() => toDateTimeLocalValue());
@@ -372,6 +374,7 @@ export function QuickAddModal({
         category,
         subcategory: sub,
         payment: finalPayment,
+        toAccount: txType === 'transfer' ? toAccount.trim() : '',
         occurredAt,
         remark,
         isAA: aa,
@@ -394,7 +397,7 @@ export function QuickAddModal({
       onToast?.(offline ? '已暂存到离线队列，联网后自动同步' : '已记入账本');
     });
   }, [
-    expr, occurredAtLocal, remarkText, merchantText, sub, currentCat.name, payment, txType,
+    expr, occurredAtLocal, remarkText, merchantText, sub, currentCat.name, payment, toAccount, txType,
     reimbursable, category, isReimbursePayoutSelection, isOnline, aa, aaSettled,
     onChanged, onClose, onToast, onEnqueueOffline, busy,
   ]);
@@ -549,11 +552,11 @@ export function QuickAddModal({
             const active = txType === tpl.type && category === tpl.category
               && sub === tpl.subcategory && payment === tpl.payment && reimbursable === tpl.isReimbursable;
             return <button key={tpl.key} type="button" onClick={() => applyTemplate(tpl)}
-              className={'inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-colors ' +
+              className={'inline-flex shrink-0 items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-medium transition-colors ' +
                 (active
                   ? 'border-accent bg-[var(--accent-soft)] text-accent'
                   : 'border-line bg-[var(--card-soft)] text-ink hover:border-accent')}>
-              <span aria-hidden="true">{cat.icon}</span>
+              <CategoryIcon categoryId={cat.id} color={cat.color} emoji={cat.icon} size="xs" />
               <span>{tpl.subcategory || cat.name}</span>
               {tpl.isReimbursable && <span className="rounded bg-amber-500/20 px-1 text-[10px] font-semibold text-amber-700 dark:text-amber-300">报</span>}
             </button>;
@@ -567,7 +570,11 @@ export function QuickAddModal({
           <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted">
             <span>{types[txType]}金额</span>
             <span>·</span>
-            <span>{currentCat.icon} {sub || currentCat.name}</span>
+            <span className="inline-flex items-center gap-1">
+              <CategoryIcon categoryId={currentCat.id} color={currentCat.color} emoji={currentCat.icon} size="xs" />
+              <span>{sub || currentCat.name}</span>
+            </span>
+            {txType === 'transfer' && toAccount && <span className="text-accent">({payment} → {toAccount})</span>}
           </div>
           <div className={'num-display mt-0.5 flex max-w-full items-baseline justify-center gap-1 text-[32px] font-bold leading-tight ' + amountTone}>
             <span className="text-lg font-medium opacity-70">¥</span>
@@ -601,11 +608,11 @@ export function QuickAddModal({
                 }
                 restoreKeypad();
               }}
-              className={'flex flex-col items-center justify-center gap-0.5 rounded-2xl border px-1 py-2 text-center transition-colors ' +
+              className={'flex flex-col items-center justify-center gap-1 rounded-2xl border px-1 py-2 text-center transition-colors ' +
                 (active
                   ? 'border-accent bg-[var(--accent-soft)] text-accent shadow-xs'
                   : 'border-line bg-[var(--card-soft)]/70 text-ink hover:border-[var(--border-strong)]')}>
-              <span className="text-lg leading-none" aria-hidden="true">{c.icon}</span>
+              <CategoryIcon categoryId={c.id} color={c.color} emoji={c.icon} size="sm" />
               <span className={'w-full truncate text-[11px] ' + (active ? 'font-semibold' : 'font-medium')}>
                 {c.name}
               </span>
@@ -725,6 +732,27 @@ export function QuickAddModal({
           </div>}
         </div>}
 
+        {openPanel === 'toAccount' && <div className="inset-surface space-y-2 border border-line p-3">
+          <div className="flex items-center justify-between text-xs font-medium text-muted">
+            <span>选择转入目标账户（{payment} → {toAccount || '未选'}）</span>
+            {toAccount && <button type="button" className="text-accent hover:underline"
+              onClick={() => setToAccount('')}>清除</button>}
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {[...BASE_PAYMENTS.filter(p => p !== '银行卡'), ...bankCards].map(acc => {
+              const active = toAccount === acc;
+              return <button key={acc} type="button" aria-pressed={active}
+                onClick={() => { setToAccount(active ? '' : acc); setOpenPanel(null); }}
+                className={'rounded-full border px-3 py-1.5 text-xs font-medium transition-colors ' +
+                  (active
+                    ? 'border-accent bg-accent text-white'
+                    : 'border-line bg-card text-ink hover:border-[var(--border-strong)]')}>
+                {acc}
+              </button>;
+            })}
+          </div>
+        </div>}
+
         {openPanel === 'details' && <div className="inset-surface space-y-2.5 border border-line p-3">
           <div className="space-y-1">
             <label htmlFor="quick-remark" className="block text-[11px] font-medium text-muted">备注（填「可报销」将自动点亮）</label>
@@ -790,8 +818,20 @@ export function QuickAddModal({
                 ? 'border-accent bg-[var(--accent-soft)] text-accent'
                 : 'border-line bg-[var(--card-soft)] text-ink')}>
             <CreditCard size={12} aria-hidden="true" />
-            <span className="max-w-[96px] truncate" translate={payment === 'Apple Pay' ? 'no' : undefined}>{payment}</span>
+            <span className="max-w-[96px] truncate" translate={payment === 'Apple Pay' ? 'no' : undefined}>
+              {txType === 'transfer' ? `出:${payment}` : payment}
+            </span>
           </button>
+
+          {txType === 'transfer' && <button type="button" aria-expanded={openPanel === 'toAccount'}
+            onClick={() => togglePanel('toAccount')}
+            className={'inline-flex shrink-0 items-center gap-1 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ' +
+              (openPanel === 'toAccount' || toAccount
+                ? 'border-accent bg-[var(--accent-soft)] text-accent'
+                : 'border-line bg-[var(--card-soft)] text-muted hover:text-ink')}>
+            <ArrowRight size={12} aria-hidden="true" />
+            <span className="max-w-[96px] truncate">{toAccount ? `入:${toAccount}` : '转入账户'}</span>
+          </button>}
 
           {txType === 'expense' && <button type="button" aria-pressed={reimbursable}
             onClick={() => {

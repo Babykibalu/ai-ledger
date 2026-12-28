@@ -19,6 +19,7 @@ import {
 } from '../db/transactions';
 import { getReimbursePoolSummary } from '../db/reimbursements';
 import { getDebtPoolSummary } from '../db/debts';
+import { computeCategoryBudgetProgress, listCategoryBudgets } from '../db/budgets';
 import { getSettings } from '../db/settings';
 import {
   DAY_MS,
@@ -52,7 +53,7 @@ export async function computeStats(
   const weekWindows = recentWeekRanges(8, now);
   const weekSpanStart = weekWindows[0]!.start;
   const weekSpanEnd = weekWindows[weekWindows.length - 1]!.end;
-  const [agg, prev, review, subs, weekDays, reimbursePool, unsettledReimb, debtSummary] = await Promise.all([
+  const [agg, prev, review, subs, weekDays, reimbursePool, unsettledReimb, debtSummary, rawCategoryBudgets] = await Promise.all([
     monthAggregates(db, month, excludeReimbursable),
     monthHeadlineCents(db, shiftMonth(month, -1), excludeReimbursable),
     needsReviewCount(db),
@@ -61,6 +62,7 @@ export async function computeStats(
     getReimbursePoolSummary(db),
     unsettledReimburseCount(db),
     getDebtPoolSummary(db),
+    listCategoryBudgets(db).catch(() => []),
   ]);
   const weekly: WeeklyTotalItem[] = weekWindows.map((w) => {
     let expenseCents = 0;
@@ -113,6 +115,7 @@ export async function computeStats(
     topMerchants: agg.topMerchants,
     topExpenses: agg.topExpenses,
     subscriptions: subs,
+    categoryBudgets: computeCategoryBudgetProgress(rawCategoryBudgets, agg.categories),
   };
 }
 

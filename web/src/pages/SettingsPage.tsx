@@ -1,11 +1,24 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
-import { Check, Copy, CreditCard, Database, Download, FileSpreadsheet, RotateCcw, Upload } from 'lucide-react';
-import type { AppSettings, AuthStatusResponse, CreateTransactionInput, MerchantRuleDTO, UpdateSettingsInput } from '@shared/types';
-import { deleteRule, downloadFullBackup, importFullBackup, listRules, updateSettings } from '../api/client';
+import {
+  Check, ChevronRight, Copy, CreditCard, Database, Download, FileSpreadsheet, Landmark,
+  Pencil, Plus, RotateCcw, Tags, Trash2, Upload,
+} from 'lucide-react';
+import { EXPENSE_CATEGORIES } from '@shared/categories';
+import type {
+  AccountsSummaryResponse, AppSettings, AuthStatusResponse, CategoryBudgetDTO,
+  CreateTransactionInput, CustomCategory, MerchantRuleDTO, UpdateSettingsInput,
+} from '@shared/types';
+import {
+  deleteCategoryBudget, deleteRule, downloadFullBackup, getAccountsSummary, importFullBackup,
+  listCategoryBudgets, listRules, updateSettings, upsertCategoryBudget,
+} from '../api/client';
+import { AccountsSheet } from '../components/AccountsSheet';
 import { BillImportSheet } from '../components/BillImportSheet';
+import { CategoryIcon } from '../components/CategoryIcon';
 import { CORE_THEMES, EXTRA_SKINS, type useTheme } from '../hooks/useTheme';
 import { addBankCard, loadBankCards, removeBankCard, resetBankCards } from '../utils/bankCards';
 import { centsToYuan, formatMoney, parseAmount } from '../utils/format';
+import { useIconStyle } from '../utils/iconStyle';
 
 export interface SettingsPageProps {
   settings: AppSettings;
@@ -39,10 +52,18 @@ const themeMeta = {
 
 const panel = 'card space-y-4';
 const row = 'flex flex-wrap items-center justify-between gap-2.5';
+const CUSTOM_CAT_COLORS = ['#FF9500', '#0A66E6', '#6366F1', '#EC4899', '#10B981', '#F59E0B', '#EF4444', '#8B5CF6'] as const;
+const CUSTOM_CAT_EMOJIS = ['🏷️', '☕', '🎯', '✈️', '📚', '🏋️', '🎸', '🪴', '🧴', '🎁', '🔧', '💼'] as const;
+const KIND_LABELS: Record<'expense' | 'income' | 'transfer', string> = {
+  expense: '支出',
+  income: '收入',
+  transfer: '转账',
+};
 
 export function SettingsPage({ settings, providers, themeState, offlineQueue, isOnline, syncing,
   onSettingsChange, onDataChanged, onSyncNow, onRemoveOfflineItem, onLogout, onToast }: SettingsPageProps) {
   const { theme, skin, customAccent, setTheme, setSkin, setCustomAccent } = themeState;
+  const [iconStyle, setIconStyle] = useIconStyle();
   const [budget, setBudget] = useState(() => centsToYuan(settings.monthlyBudgetCents));
   const [saving, setSaving] = useState(false);
   const [rules, setRules] = useState<MerchantRuleDTO[]>();
@@ -55,6 +76,19 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
   const [confirmLogout, setConfirmLogout] = useState(false);
   const [bankCards, setBankCards] = useState<string[]>(() => loadBankCards());
   const [newCard, setNewCard] = useState('');
+  const [accountsSummary, setAccountsSummary] = useState<AccountsSummaryResponse>();
+  const [accountsOpen, setAccountsOpen] = useState(false);
+  const [catBudgets, setCatBudgets] = useState<CategoryBudgetDTO[]>([]);
+  const [budgetCatId, setBudgetCatId] = useState<string>(EXPENSE_CATEGORIES[0]!.id);
+  const [catBudgetInput, setCatBudgetInput] = useState('');
+  const [savingCatBudget, setSavingCatBudget] = useState(false);
+  const [catFormOpen, setCatFormOpen] = useState(false);
+  const [editingCatId, setEditingCatId] = useState<string | null>(null);
+  const [catName, setCatName] = useState('');
+  const [catKind, setCatKind] = useState<'expense' | 'income' | 'transfer'>('expense');
+  const [catIcon, setCatIcon] = useState<string>(CUSTOM_CAT_EMOJIS[0]);
+  const [catColor, setCatColor] = useState<string>(CUSTOM_CAT_COLORS[0]);
+  const [catSubsInput, setCatSubsInput] = useState('');
   const [backingUp, setBackingUp] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [pendingBackup, setPendingBackup] = useState<{
@@ -74,8 +108,15 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
     setFailed(false);
     listRules().then(({ items }) => { if (active) setRules(items); })
       .catch(() => { if (active) setFailed(true); });
+    getAccountsSummary().then(data => { if (active) setAccountsSummary(data); }).catch(() => {});
+    listCategoryBudgets().then(({ items }) => { if (active) setCatBudgets(items); }).catch(() => {});
     return () => { active = false; };
   }, [retry, isOnline]);
+
+  useEffect(() => {
+    const existing = catBudgets.find(b => b.categoryId === budgetCatId);
+    setCatBudgetInput(existing ? centsToYuan(existing.monthlyBudgetCents) : '');
+  }, [budgetCatId, catBudgets]);
 
   async function save(input: UpdateSettingsInput, doneToast = '设置已保存') {
     setSaving(true);
@@ -111,6 +152,100 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
       setDeleting(undefined);
     }
   }
+
+  async function handleSaveCategoryBudget() {
+    if (savingCatBudget || !isOnline) return;
+    const cents = parseAmount(catBudgetInput);
+    if (cents === null || cents <= 0) {
+      onToast('请输入大于 0 的分类月预算金额');
+      return;
+    }
+    setSavingCatBudget(true);
+    try {
+      const updated = await upsertCategoryBudget(budgetCatId, cents);
+      setCatBudgets(prev => [...prev.filter(b => b.categoryId !== budgetCatId), updated]);
+      onDataChanged?.();
+      onToast('分类月预算已保存');
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '保存分类预算失败');
+    } finally {
+      setSavingCatBudget(false);
+    }
+  }
+
+  async function handleRemoveCategoryBudget(categoryId: string) {
+    if (savingCatBudget || !isOnline) return;
+    setSavingCatBudget(true);
+    try {
+      await deleteCategoryBudget(categoryId);
+      setCatBudgets(prev => prev.filter(b => b.categoryId !== categoryId));
+      onDataChanged?.();
+      onToast('已清除该分类月预算');
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '清除分类预算失败');
+    } finally {
+      setSavingCatBudget(false);
+    }
+  }
+
+  function openNewCustomCategory() {
+    setEditingCatId(null);
+    setCatName('');
+    setCatKind('expense');
+    setCatIcon(CUSTOM_CAT_EMOJIS[0]);
+    setCatColor(CUSTOM_CAT_COLORS[0]);
+    setCatSubsInput('');
+    setCatFormOpen(true);
+  }
+
+  function openEditCustomCategory(cat: CustomCategory) {
+    setEditingCatId(cat.id);
+    setCatName(cat.name);
+    setCatKind(cat.kind ?? 'expense');
+    setCatIcon(cat.icon || CUSTOM_CAT_EMOJIS[0]);
+    setCatColor(cat.color || CUSTOM_CAT_COLORS[0]);
+    setCatSubsInput(cat.subcategories.join('、'));
+    setCatFormOpen(true);
+  }
+
+  async function handleSaveCustomCategory() {
+    const trimmed = catName.trim();
+    if (!trimmed) {
+      onToast('请填写自定义分类名称');
+      return;
+    }
+    const subcategories = Array.from(new Set(
+      catSubsInput.split(/[,，、\s]+/).map(s => s.trim()).filter(Boolean),
+    )).slice(0, 12);
+    const id = editingCatId ?? `custom_${Date.now().toString(36)}`;
+    const nextItem: CustomCategory = {
+      id,
+      name: trimmed.slice(0, 16),
+      icon: catIcon.trim() || '🏷️',
+      color: catColor,
+      kind: catKind,
+      subcategories,
+    };
+    const nextList = editingCatId
+      ? settings.customCategories.map(c => c.id === editingCatId ? nextItem : c)
+      : [...settings.customCategories, nextItem];
+    await save({ customCategories: nextList }, editingCatId ? '已更新自定义分类' : '已新增自定义分类');
+    setCatFormOpen(false);
+    setEditingCatId(null);
+    onDataChanged?.();
+  }
+
+  async function handleDeleteCustomCategory(id: string) {
+    const nextList = settings.customCategories.filter(c => c.id !== id);
+    await save({ customCategories: nextList }, '已删除自定义分类');
+    onDataChanged?.();
+  }
+
+  const expenseCategoriesForBudget = [
+    ...EXPENSE_CATEGORIES,
+    ...settings.customCategories.filter(c => !c.kind || c.kind === 'expense'),
+  ];
+  const activeAccountsCount = (accountsSummary?.items ?? []).filter(a => !a.archived).length;
 
   async function copyEndpoint() {
     try {
@@ -260,11 +395,54 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
           <button type="button" className="btn-secondary !py-1.5 text-xs" disabled={!customAccent}
             onClick={() => setCustomAccent(null)}>恢复默认色</button>
         </div>
+
+        <div className="space-y-2 border-t border-line pt-3">
+          <div className={row}>
+            <div className="space-y-0.5">
+              <span className="block text-xs font-medium text-ink">分类图标风格</span>
+              <span className="block text-[11px] text-muted">全局实时生效于明细、报表与记一笔</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <CategoryIcon categoryId="food" color="#FF9500" emoji="🍜" size="xs" />
+              <CategoryIcon categoryId="transport" color="#007AFF" emoji="🚇" size="xs" />
+              <CategoryIcon categoryId="ai" color="#6366F1" emoji="🤖" size="xs" />
+            </div>
+          </div>
+          <div className="segmented grid-cols-2" role="group" aria-label="图标风格">
+            {([['vector', '极简矢量'], ['emoji', '经典 Emoji']] as const).map(([id, label]) => (
+              <button key={id} type="button" className="segmented-item !py-1.5 text-xs"
+                aria-pressed={iconStyle === id}
+                onClick={() => { setIconStyle(id); onToast(`已切换为${label}图标`); }}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
       </section>
     </div>
 
     <div className="space-y-2">
       <h2 className="section-kicker font-sans">账本与支付账户</h2>
+      <button type="button" disabled={!isOnline} onClick={() => setAccountsOpen(true)}
+        className="card flex w-full items-center justify-between gap-3 text-left transition-colors hover:border-accent/50 disabled:opacity-60">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-[var(--accent-soft)] text-accent" aria-hidden="true">
+            <Landmark size={18} />
+          </span>
+          <div className="min-w-0 space-y-0.5">
+            <strong className="block text-sm font-semibold text-ink">资产账户管理</strong>
+            <p className="truncate text-xs text-muted">
+              {!isOnline
+                ? '离线模式下暂不可编辑云端账户'
+                : accountsSummary && activeAccountsCount > 0
+                  ? `净资产 ${formatMoney(accountsSummary.netWorthCents)} · 共 ${activeAccountsCount} 个活跃账户`
+                  : '同步储蓄卡、信用卡与电子钱包，自动追踪余额与净资产'}
+            </p>
+          </div>
+        </div>
+        <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden="true" />
+      </button>
+
       <form className={panel} onSubmit={event => {
         event.preventDefault();
         const monthlyBudgetCents = parseAmount(budget);
@@ -272,7 +450,7 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
         void save({ monthlyBudgetCents }, '月预算已保存');
       }}>
         <div className="space-y-1.5">
-          <label htmlFor="monthly-budget" className="block text-xs font-medium text-muted">每月预算上限（{settings.currency}）</label>
+          <label htmlFor="monthly-budget" className="block text-xs font-medium text-muted">每月总预算上限（{settings.currency}）</label>
           <div className="flex items-center gap-2">
             <input id="monthly-budget" name="monthlyBudget" autoComplete="off" spellCheck={false}
               className="num-inline min-w-0 flex-1 rounded-xl border border-line bg-[var(--card-soft)] px-3.5 py-2.5 text-sm font-medium text-ink"
@@ -284,6 +462,181 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
           </div>
         </div>
       </form>
+
+      <section className={panel}>
+        <div className={row}>
+          <h3 className="font-sans text-sm font-semibold">分类月预算</h3>
+          <span className="text-xs text-muted">已设 {catBudgets.length} 项</span>
+        </div>
+
+        <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-0.5">
+          {expenseCategoriesForBudget.map(cat => {
+            const active = budgetCatId === cat.id;
+            const hasSet = catBudgets.some(b => b.categoryId === cat.id);
+            return <button key={cat.id} type="button" aria-pressed={active}
+              onClick={() => setBudgetCatId(cat.id)}
+              className={'inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-medium transition-colors ' +
+                (active
+                  ? 'border-accent bg-accent text-white'
+                  : hasSet
+                    ? 'border-accent/45 bg-[var(--accent-soft)] text-accent'
+                    : 'border-line bg-[var(--card-soft)] text-ink')}>
+              <CategoryIcon categoryId={cat.id} color={active ? '#ffffff' : cat.color} emoji={cat.icon} size="xs" />
+              <span>{cat.name}</span>
+            </button>;
+          })}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <label htmlFor="cat-budget-input" className="sr-only">分类月预算金额</label>
+          <input id="cat-budget-input" inputMode="decimal" autoComplete="off" spellCheck={false}
+            disabled={!isOnline || savingCatBudget}
+            placeholder="输入该分类每月上限（元）…"
+            value={catBudgetInput} onChange={e => setCatBudgetInput(e.target.value)}
+            className="num-inline min-w-0 flex-1 rounded-xl border border-line bg-[var(--card-soft)] px-3.5 py-2 text-sm text-ink placeholder:text-muted" />
+          <button type="button" disabled={!isOnline || savingCatBudget || !catBudgetInput.trim()}
+            onClick={() => void handleSaveCategoryBudget()}
+            className="btn-primary shrink-0 !py-2 text-xs">
+            {savingCatBudget ? '保存中…' : '设为预算'}
+          </button>
+        </div>
+
+        {catBudgets.length > 0 && <div className="ledger-divider">
+          {catBudgets.map(item => {
+            const cat = expenseCategoriesForBudget.find(c => c.id === item.categoryId);
+            return <div key={item.categoryId} className={row + ' py-2 first:pt-0 last:pb-0'}>
+              <span className="inline-flex min-w-0 items-center gap-2">
+                <CategoryIcon categoryId={item.categoryId} color={cat?.color} emoji={cat?.icon ?? '📦'} size="xs" />
+                <strong className="truncate text-xs font-semibold text-ink">{cat?.name ?? item.categoryId}</strong>
+              </span>
+              <div className="flex items-center gap-2">
+                <span className="num-inline text-xs font-semibold text-ink">{formatMoney(item.monthlyBudgetCents)}/月</span>
+                <button type="button" disabled={!isOnline || savingCatBudget}
+                  onClick={() => void handleRemoveCategoryBudget(item.categoryId)}
+                  className="rounded-lg px-2 py-0.5 text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)]">
+                  清除
+                </button>
+              </div>
+            </div>;
+          })}
+        </div>}
+      </section>
+
+      <section className={panel}>
+        <div className={row}>
+          <div className="flex items-center gap-1.5">
+            <Tags size={15} className="text-accent" aria-hidden="true" />
+            <h3 className="font-sans text-sm font-semibold">自定义分类管理</h3>
+          </div>
+          <button type="button" disabled={saving || !isOnline} onClick={openNewCustomCategory}
+            className="inline-flex items-center gap-1 rounded-full border border-accent/40 bg-[var(--accent-soft)] px-2.5 py-1 text-xs font-semibold text-accent hover:border-accent">
+            <Plus size={12} aria-hidden="true" />
+            <span>新增分类</span>
+          </button>
+        </div>
+
+        {catFormOpen && <div className="inset-surface space-y-3 border border-accent/35 p-3 text-xs">
+          <div className="grid grid-cols-2 gap-2">
+            <div className="col-span-2 space-y-1">
+              <label htmlFor="custom-cat-name" className="block font-medium text-muted">分类名称</label>
+              <input id="custom-cat-name" autoComplete="off" value={catName} onChange={e => setCatName(e.target.value)}
+                placeholder="如：摄影器材、房贷基金、副业收入…"
+                className="w-full rounded-xl border border-line bg-card px-3 py-2 text-sm text-ink" />
+            </div>
+            <div className="col-span-2 space-y-1">
+              <span className="block font-medium text-muted">适用类型</span>
+              <div className="segmented grid-cols-3">
+                {(['expense', 'income', 'transfer'] as const).map(k => (
+                  <button key={k} type="button" aria-pressed={catKind === k}
+                    onClick={() => setCatKind(k)} className="segmented-item !py-1 text-xs">
+                    {KIND_LABELS[k]}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <span className="block font-medium text-muted">图标（可点选或输入 Emoji）</span>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {CUSTOM_CAT_EMOJIS.map(em => (
+                <button key={em} type="button" onClick={() => setCatIcon(em)}
+                  className={'grid size-8 place-items-center rounded-xl border text-base ' +
+                    (catIcon === em ? 'border-accent bg-[var(--accent-soft)]' : 'border-line bg-card')}>
+                  {em}
+                </button>
+              ))}
+              <input aria-label="自定义 Emoji" value={catIcon} onChange={e => setCatIcon(e.target.value)}
+                className="w-12 rounded-xl border border-line bg-card px-2 py-1 text-center text-sm" />
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <span className="block font-medium text-muted">主题配色</span>
+            <div className="flex flex-wrap gap-2">
+              {CUSTOM_CAT_COLORS.map(c => (
+                <button key={c} type="button" aria-label={`配色 ${c}`} onClick={() => setCatColor(c)}
+                  className={'size-6 rounded-full border-2 ' + (catColor === c ? 'scale-110 border-ink' : 'border-transparent')}
+                  style={{ backgroundColor: c }} />
+              ))}
+            </div>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="custom-cat-subs" className="block font-medium text-muted">快捷细项标签（顿号或逗号分隔，选填）</label>
+            <input id="custom-cat-subs" autoComplete="off" value={catSubsInput}
+              onChange={e => setCatSubsInput(e.target.value)}
+              placeholder="如：镜头、胶卷、修图软件"
+              className="w-full rounded-xl border border-line bg-card px-3 py-2 text-sm text-ink" />
+          </div>
+
+          <div className="flex items-center justify-end gap-2">
+            <button type="button" className="btn-secondary !py-1.5 text-xs"
+              onClick={() => { setCatFormOpen(false); setEditingCatId(null); }}>取消</button>
+            <button type="button" disabled={saving || !catName.trim()} className="btn-primary !py-1.5 text-xs"
+              onClick={() => void handleSaveCustomCategory()}>
+              {saving ? '保存中…' : editingCatId ? '保存修改' : '确认新增'}
+            </button>
+          </div>
+        </div>}
+
+        {settings.customCategories.length === 0 ? (
+          <p className="text-xs text-muted">暂无自定义分类，可按你的记账习惯扩展专属分类与细项。</p>
+        ) : (
+          <div className="ledger-divider">
+            {settings.customCategories.map(cat => (
+              <div key={cat.id} className={row + ' py-2.5 first:pt-0 last:pb-0'}>
+                <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                  <CategoryIcon categoryId={cat.id} color={cat.color} emoji={cat.icon} size="sm" />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <strong className="truncate text-sm font-medium text-ink">{cat.name}</strong>
+                      <span className="rounded-md bg-[var(--card-soft)] px-1.5 py-0.5 text-[10px] text-muted">
+                        {KIND_LABELS[cat.kind ?? 'expense']}
+                      </span>
+                    </div>
+                    {cat.subcategories.length > 0 && (
+                      <p className="truncate text-[11px] text-muted">{cat.subcategories.join(' · ')}</p>
+                    )}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <button type="button" aria-label={`编辑 ${cat.name}`} disabled={saving}
+                    onClick={() => openEditCustomCategory(cat)}
+                    className="rounded-lg p-1.5 text-muted hover:bg-[var(--card-soft)] hover:text-ink">
+                    <Pencil size={13} aria-hidden="true" />
+                  </button>
+                  <button type="button" aria-label={`删除 ${cat.name}`} disabled={saving}
+                    onClick={() => void handleDeleteCustomCategory(cat.id)}
+                    className="rounded-lg p-1.5 text-[var(--danger)] hover:bg-[var(--danger-soft)]">
+                    <Trash2 size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
 
       <section className={panel}>
         <div className={row}>
@@ -515,6 +868,12 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
       customCategories={settings.customCategories}
       onClose={() => setBillImportOpen(false)}
       onImported={() => { onDataChanged?.(); setRetry(n => n + 1); }}
+      onToast={onToast}
+    />}
+
+    {accountsOpen && <AccountsSheet
+      onClose={() => setAccountsOpen(false)}
+      onChanged={() => { onDataChanged?.(); setRetry(n => n + 1); }}
       onToast={onToast}
     />}
   </div>;

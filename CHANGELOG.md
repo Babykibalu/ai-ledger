@@ -4,6 +4,17 @@
 
 ## [Unreleased]（待发布改动，基线：`v0.3.0`）
 
+### 新增功能与升级（v0.6 第三阶段 · 视觉高级感与专业资产管理）
+- **云端复式账户体系与实时净资产**（[migrations/0007_accounts_budgets.sql](migrations/0007_accounts_budgets.sql)、[src/db/accounts.ts](src/db/accounts.ts)、[src/routes/accounts.ts](src/routes/accounts.ts)、[web/src/components/AccountsSheet.tsx](web/src/components/AccountsSheet.tsx)、[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)）：
+  - 新增 `accounts` 表与 `transactions.to_account` 双向转账列，支持电子钱包/储蓄卡/信用卡（含额度、账单日、还款日）/现金/理财 5 类账户，纯 SQL 全量实时聚合账户余额、总资产、总负债与净资产，并支持一键从历史流水同步银行卡账户；
+  - 记账与编辑转账时支持选择「转出账户 → 转入账户」，全库 JSON 备份同步兼容导出与幂等导入账户与分类预算；AI 管家新增 `query_accounts_and_budgets` 工具可直接查账户余额、净资产与分类预算。
+- **分类子预算与自定义分类闭环**（[src/db/budgets.ts](src/db/budgets.ts)、[src/routes/budgets.ts](src/routes/budgets.ts)、[shared/categories.ts](shared/categories.ts)、[src/db/settings.ts](src/db/settings.ts)、[web/src/pages/SettingsPage.tsx](web/src/pages/SettingsPage.tsx)）：
+  - 新增 `category_budgets` 表与 `/api/budgets` 接口，设置页支持按支出大类设置/清除月预算上限，统计页实时展示分类子预算进度条与超支预警（联动「含可报销 / 个人自付」口径）；
+  - 设置页补齐自定义分类完整增删改 UI，全面支持支出/收入/转账三种类型与子细项标签。
+- **统一矢量图标体系、流水左滑快操与统计页减负**（[web/src/components/CategoryIcon.tsx](web/src/components/CategoryIcon.tsx)、[web/src/utils/iconStyle.ts](web/src/utils/iconStyle.ts)、[web/src/components/SwipeTxRow.tsx](web/src/components/SwipeTxRow.tsx)、[web/src/pages/LedgerPage.tsx](web/src/pages/LedgerPage.tsx)、[web/src/pages/StatsPage.tsx](web/src/pages/StatsPage.tsx)）：
+  - 新增极简矢量图标徽章（默认开启，可在设置页一键切回经典 Emoji），覆盖全部分类与高频细项；
+  - 明细页流水支持 iOS 左滑快操（标记/取消可报销、一键退款、二次确认删除）；统计页顶部引入「概览 / 趋势 / 构成」3 分栏轻视图大幅减少滚动负担；Service Worker 升级至 `v15`，单测扩充至 38/38。
+
 ### 新增功能与升级（v0.5 第二阶段 · AI 跨越式升级）
 - **多模态截图直传识账 + 规则短路 + 借还分流 + 预算回执**（[src/ai/router.ts](src/ai/router.ts)、[src/ai/providers/gemini.ts](src/ai/providers/gemini.ts)、[src/ai/providers/openai.ts](src/ai/providers/openai.ts)、[src/routes/ingest.ts](src/routes/ingest.ts)、[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)）：
   - `POST /api/ingest` 支持直接上传压缩截图（`imageBase64`/`imageMimeType`），接入 Gemini `inline_data` 与 OpenAI `image_url` 视觉识账，PWA 快捷录入新增「选截图/拍照识账」并自动在浏览器压缩至 1280px JPEG；

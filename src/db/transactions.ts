@@ -24,6 +24,7 @@ export interface TransactionRow {
   subcategory: string;
   merchant: string;
   payment: string;
+  to_account?: string;
   occurred_at: string;
   remark: string;
   source: TransactionSource;
@@ -52,6 +53,7 @@ export function rowToDTO(r: TransactionRow): TransactionDTO {
     subcategory: r.subcategory,
     merchant: r.merchant,
     payment: r.payment,
+    toAccount: r.to_account ?? '',
     occurredAt: r.occurred_at,
     remark: r.remark,
     source: r.source,
@@ -86,9 +88,9 @@ export async function insertTransaction(
   const now = nowIso();
   const row = await db
     .prepare(
-      `INSERT INTO transactions (id, amount_cents, currency, type, category, subcategory, merchant, payment, occurred_at,
+      `INSERT INTO transactions (id, amount_cents, currency, type, category, subcategory, merchant, payment, to_account, occurred_at,
         remark, source, confidence, needs_review, is_aa, aa_settled, is_reimbursable, reimburse_settled, dedup_key, raw_summary, created_at, updated_at)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?20)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?21)
        ON CONFLICT DO NOTHING
        RETURNING *`,
     )
@@ -101,6 +103,7 @@ export async function insertTransaction(
       t.subcategory,
       t.merchant,
       t.payment,
+      t.toAccount ?? '',
       t.occurredAt,
       t.remark,
       t.source,
@@ -129,6 +132,7 @@ const UPDATE_COLUMNS: Record<string, string> = {
   subcategory: 'subcategory',
   merchant: 'merchant',
   payment: 'payment',
+  toAccount: 'to_account',
   occurredAt: 'occurred_at',
   remark: 'remark',
   source: 'source',
