@@ -2,6 +2,13 @@
 
 本文件记录自首次建库发布（`v0.1.0`）以来面向下次发版的所有改动，便于统一发布线上版本与同步 GitHub。
 
+## [Unreleased]（待发布改动，基线：`v0.3.0`）
+
+### 优化
+- **交通出行新增「大巴客车」细项**（[shared/categories.ts](shared/categories.ts)、[src/ai/classify.ts](src/ai/classify.ts)、[web/src/utils/icons.ts](web/src/utils/icons.ts)）：支持手动记账一键点选「大巴客车」，AI 规则与图标匹配同步支持大巴、客车、客运、汽车票、机场大巴等关键词；Service Worker 升级至 `v11`。
+
+---
+
 ## [v0.3.0] - 2026-12-25
 
 ### 新增功能与重构
