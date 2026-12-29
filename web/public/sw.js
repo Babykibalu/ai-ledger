@@ -1,5 +1,5 @@
 const PREFIX = 'ai-ledger-shell-';
-const VERSION = PREFIX + 'v16';
+const VERSION = PREFIX + 'v17';
 // 注意：Cloudflare Workers 静态资源会把 /index.html 307 重定向到 /，因此外壳只缓存 /
 const SHELL = ['/', '/offline.html', '/manifest.webmanifest', '/icon.svg', '/icon-180.png', '/icon-512.png'];
 const BG_TIMEOUT_MS = 5000;
