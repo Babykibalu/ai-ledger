@@ -2,7 +2,7 @@
 
 本文件记录自首次建库发布（`v0.1.0`）以来面向下次发版的所有改动，便于统一发布线上版本与同步 GitHub。
 
-## [Unreleased]（待发布改动，基线：`v0.3.0`）
+## [v1.0.0] - 2026-12-29
 
 ### 新增功能与升级（v1.0 第四阶段 · 无感解锁、自动周期入账与开源自动化）
 - **iPhone FaceID / Passkey 无感解锁 + `HttpOnly` Cookie 会话**（[migrations/0008_passkeys_recurring.sql](migrations/0008_passkeys_recurring.sql)、[src/middleware/webauthn.ts](src/middleware/webauthn.ts)、[src/middleware/auth.ts](src/middleware/auth.ts)、[src/routes/auth.ts](src/routes/auth.ts)、[web/src/components/AuthGate.tsx](web/src/components/AuthGate.tsx)、[web/src/pages/SettingsPage.tsx](web/src/pages/SettingsPage.tsx)）：
@@ -50,6 +50,10 @@
   - 新增 `/api/backup` 全库 JSON 导出与 `/api/backup/import` 幂等合并导入（覆盖交易、报销到账、借还、商户规则与设置），设置页提供一键备份与恢复；`scripts/setup.mjs` 改为幂等保留已有 PIN/Token 避免冲断快捷指令。
 
 ### 修复与优化
+- **固定账单移动端交互重构、iOS 抽屉防溢出与 PWA 自动更新**（[web/src/components/RecurringSheet.tsx](web/src/components/RecurringSheet.tsx)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)、[web/src/index.css](web/src/index.css)、[web/src/main.tsx](web/src/main.tsx)、[web/public/sw.js](web/public/sw.js)）：
+  - 重构固定账单新增/编辑表单为单手紧凑抽屉（内置房租/订阅/分期/工资快捷模板、大号金额卡、零键盘周期与扣款日点选、4 列分类网格、可折叠「更多设置」与底部吸底操作栏）；
+  - 全局锁死 iOS Safari 原生 `<dialog>`、`fieldset` 与日期输入宽度，根治移动端底部弹窗左右裁切溢出；
+  - `main.tsx` 新增 Service Worker `controllerchange` 自动刷新与前台切回定时检查更新，`sw.js` 升级至 `v18`。
 - **三大后端隐患修复与单测加固**（[shared/categories.ts](shared/categories.ts)、[src/db/debts.ts](src/db/debts.ts)、[src/db/transactions.ts](src/db/transactions.ts)、[src/services/stats.ts](src/services/stats.ts)、[tests/v04.test.ts](tests/v04.test.ts)）：
   - 修复 `resolveCategory` 未知分类兜底错位至转账项的问题；
   - `getDebtSummary` 改为 SQL `GROUP BY` 全表聚合人均净余额，彻底消除超过 300 笔截断算偏；
