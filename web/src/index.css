@@ -267,7 +267,15 @@ html[data-skin="midnight"] {
     font-size: 16px;
     accent-color: var(--accent);
   }
-  input[type="datetime-local"] {
+  fieldset {
+    min-width: 0;
+    max-width: 100%;
+    border: 0;
+    margin: 0;
+    padding: 0;
+  }
+  input[type="datetime-local"],
+  input[type="date"] {
     -webkit-appearance: none;
     appearance: none;
     max-width: 100%;
@@ -549,9 +557,16 @@ html[data-skin="midnight"] {
     animation: skeleton-shimmer 1.45s ease-in-out infinite;
   }
 
-  /* 抽屉弹窗与背景遮罩平滑过渡 */
+  /* 抽屉弹窗与背景遮罩平滑过渡（显式锁死宽度与边界，避免 iOS Safari <dialog> 顶层盒宽溢出） */
   .sheet-dialog {
     will-change: transform;
+    width: 100%;
+    max-width: min(100vw, 440px);
+    min-width: 0;
+    margin: auto auto 0;
+    padding: 0;
+    box-sizing: border-box;
+    overflow-x: clip;
   }
   .sheet-dialog::backdrop {
     background: rgba(0, 0, 0, 0.44);

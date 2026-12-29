@@ -385,11 +385,11 @@ export function RecurringSheet({
     onClose={onClose}>
     {editing ? (
       <form
-        className="flex min-h-0 flex-1 flex-col overflow-hidden text-sm"
+        className="flex min-h-0 w-full min-w-0 max-w-full flex-1 flex-col overflow-hidden text-sm"
         onSubmit={e => { e.preventDefault(); void handleSaveForm(); }}>
-        <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-4 pt-1 pb-4">
+        <div className="min-h-0 w-full min-w-0 max-w-full flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pt-1 pb-4">
           {editing === 'new' && (
-            <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5" data-no-sheet-drag>
+            <div className="no-scrollbar flex w-full min-w-0 max-w-full gap-1.5 overflow-x-auto pb-0.5" data-no-sheet-drag>
               {PRESETS.map(p => (
                 <button key={p.label} type="button" disabled={busy}
                   onClick={() => applyPreset(p)}
@@ -447,7 +447,7 @@ export function RecurringSheet({
 
             {frequency === 'monthly' && (
               <div className="space-y-2.5">
-                <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5" data-no-sheet-drag>
+                <div className="no-scrollbar flex w-full min-w-0 max-w-full gap-1.5 overflow-x-auto pb-0.5" data-no-sheet-drag>
                   {QUICK_DAYS.map(q => (
                     <button key={q.day} type="button" disabled={busy} aria-pressed={dayOfMonth === q.day}
                       onClick={() => setDayOfMonth(q.day)}
@@ -459,13 +459,13 @@ export function RecurringSheet({
                     </button>
                   ))}
                 </div>
-                <label className="flex items-center justify-between gap-2 text-xs text-muted">
-                  <span>精确扣款 / 入账日</span>
+                <label className="flex min-w-0 items-center justify-between gap-2 text-xs text-muted">
+                  <span className="shrink-0">精确扣款 / 入账日</span>
                   <select aria-label="每月扣款日" disabled={busy} value={dayOfMonth}
                     onChange={e => setDayOfMonth(Number(e.target.value))}
-                    className="rounded-xl border border-line bg-card px-3 py-1.5 text-base font-medium text-ink">
+                    className="min-w-0 max-w-[58%] rounded-xl border border-line bg-card px-2.5 py-1.5 text-base font-medium text-ink">
                     {Array.from({ length: 31 }, (_, i) => i + 1).map(d => (
-                      <option key={d} value={d}>{d === 31 ? '31 号（小月自动顺延月底）' : `每月 ${d} 号`}</option>
+                      <option key={d} value={d}>{d === 31 ? '31 号（月末）' : `每月 ${d} 号`}</option>
                     ))}
                   </select>
                 </label>
@@ -530,7 +530,7 @@ export function RecurringSheet({
               })}
             </div>
             {subs.length > 0 && (
-              <div className="no-scrollbar flex gap-1.5 overflow-x-auto pt-0.5" data-no-sheet-drag>
+              <div className="no-scrollbar flex w-full min-w-0 max-w-full gap-1.5 overflow-x-auto pt-0.5" data-no-sheet-drag>
                 {subs.map(s => (
                   <button key={s} type="button" disabled={busy} aria-pressed={subcategory === s}
                     onClick={() => setSubcategory(subcategory === s ? '' : s)}
@@ -550,7 +550,7 @@ export function RecurringSheet({
             <span className="block text-xs font-semibold text-muted">
               {txType === 'transfer' ? '转出账户' : '扣款 / 入账账户'}
             </span>
-            <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5" data-no-sheet-drag>
+            <div className="no-scrollbar flex w-full min-w-0 max-w-full gap-1.5 overflow-x-auto pb-0.5" data-no-sheet-drag>
               {allAccounts.map(acc => (
                 <button key={acc} type="button" disabled={busy} aria-pressed={payment === acc}
                   onClick={() => setPayment(acc)}
@@ -570,7 +570,7 @@ export function RecurringSheet({
                 <ArrowRight size={12} className="text-accent" aria-hidden="true" />
                 <span>转入账户</span>
               </span>
-              <div className="no-scrollbar flex gap-1.5 overflow-x-auto pb-0.5" data-no-sheet-drag>
+              <div className="no-scrollbar flex w-full min-w-0 max-w-full gap-1.5 overflow-x-auto pb-0.5" data-no-sheet-drag>
                 {allAccounts.map(acc => (
                   <button key={acc} type="button" disabled={busy} aria-pressed={toAccount === acc}
                     onClick={() => setToAccount(toAccount === acc ? '' : acc)}
@@ -728,8 +728,8 @@ export function RecurringSheet({
         </div>
       </form>
     ) : (
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden text-sm">
-        <div className="min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain px-4 pt-1 pb-4">
+      <div className="flex min-h-0 w-full min-w-0 max-w-full flex-1 flex-col overflow-hidden text-sm">
+        <div className="min-h-0 w-full min-w-0 max-w-full flex-1 space-y-3.5 overflow-x-hidden overflow-y-auto overscroll-contain px-4 pt-1 pb-4">
           <section className="statement-card space-y-3 !p-4">
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">

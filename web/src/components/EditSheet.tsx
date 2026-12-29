@@ -151,10 +151,10 @@ export function Sheet({ title, onClose, busy, compact = false, children }: {
     onTouchMove={moveDrag}
     onTouchEnd={endDrag}
     onTouchCancel={endDrag}
-    className={'sheet-dialog fixed inset-x-0 bottom-0 top-auto mx-auto w-full max-w-[440px] overscroll-contain rounded-t-[28px] border-t border-line bg-card text-ink shadow-2xl ' +
-      (compact ? 'max-h-[95dvh] overflow-hidden ' : 'max-h-[92dvh] overflow-y-auto ') +
+    className={'sheet-dialog fixed inset-x-0 bottom-0 top-auto mx-auto w-full max-w-[min(100vw,440px)] overscroll-contain rounded-t-[28px] border-t border-line bg-card text-ink shadow-2xl ' +
+      (compact ? 'max-h-[95dvh] overflow-hidden ' : 'max-h-[92dvh] overflow-x-hidden overflow-y-auto ') +
       (closing ? 'animate-drawer-out' : 'animate-drawer')}>
-    <div className={compact ? 'flex max-h-[95dvh] flex-col' : 'space-y-4 px-5 pt-3 pb-[calc(var(--safe-bottom)+24px)]'}>
+    <div className={compact ? 'flex max-h-[95dvh] w-full min-w-0 max-w-full flex-col overflow-x-hidden' : 'w-full min-w-0 max-w-full space-y-4 overflow-x-hidden px-5 pt-3 pb-[calc(var(--safe-bottom)+24px)]'}>
       <div
         className={compact ? 'shrink-0 touch-none px-5 pt-2.5 pb-2' : 'touch-none'}
         onTouchStart={e => { e.stopPropagation(); beginDrag(e, true); }}
