@@ -120,6 +120,24 @@ function maskSecret(val, head = 2, tail = 2) {
   return `${val.slice(0, head)}***${val.slice(-tail)}`;
 }
 
+async function probeHealth(siteUrl) {
+  if (!siteUrl || !siteUrl.startsWith('https://')) return null;
+  const started = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 6000);
+  try {
+    const res = await fetch(`${siteUrl.replace(/\/+$/, '')}/health`, { signal: controller.signal });
+    const ms = Date.now() - started;
+    if (!res.ok) return { ok: false, ms, reason: `HTTP ${res.status}` };
+    const data = await res.json().catch(() => null);
+    return data?.ok === true ? { ok: true, ms } : { ok: false, ms, reason: '响应异常' };
+  } catch (err) {
+    return { ok: false, ms: Date.now() - started, reason: err instanceof Error ? err.message : '连接超时' };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function main() {
   const rl = readline.createInterface({ input, output });
   try {
@@ -348,8 +366,20 @@ async function main() {
       console.log('✅ 已有密钥全部保留未覆写，现有网页登录与快捷指令不受影响。');
     }
 
-    // 7. 输出最终使用信息
+    // 7. 连通性自检与自定义域名引导
     const finalSite = siteUrl || 'https://ai-ledger.<你的子域>.workers.dev';
+    if (siteUrl) {
+      console.log('\n🔍 正在检测当前网络对新站点的连通性...');
+      const probe = await probeHealth(siteUrl);
+      if (probe?.ok) {
+        console.log(`✅ 当前网络可正常访问 ${siteUrl}/health（延迟 ${probe.ms}ms）`);
+      } else if (probe) {
+        console.log(`⚠️  当前直连 ${siteUrl}/health 超时或受阻（${probe.reason}，${probe.ms}ms）。`);
+        console.log('   国内运营商通常对 *.workers.dev 不稳定，强烈建议绑定自己的自定义域名实现免 VPN 直连！');
+      }
+    }
+
+    // 8. 输出最终使用信息
     console.log('\n=================================================');
     console.log('  🎉 部署完成！请妥善保存以下私人信息：');
     console.log('=================================================');
@@ -361,8 +391,12 @@ async function main() {
     console.log('=================================================');
     console.log('\n📱 下一步（iPhone 30 秒搞定自动记账）：');
     console.log('  1. iPhone Safari 打开上面的「网页访问地址」，输入 PIN 解锁，点「分享 -> 添加到主屏幕」。');
-    console.log('  2. 把本目录的 shortcuts/截屏记账-已签名模板.shortcut 发到 iPhone 用「快捷指令」打开，');
-    console.log('     按弹窗分别粘贴上面的「快捷指令网址」和「快捷指令标头」即可！\n');
+    console.log('  2. 解锁后可在「设置 -> 面容 ID / 通行密钥」一键绑定 FaceID，以后秒开无感解锁。');
+    console.log('  3. 把本目录的 shortcuts/截屏记账-已签名模板.shortcut 发到 iPhone 用「快捷指令」打开，');
+    console.log('     按弹窗分别粘贴上面的「快捷指令网址」和「快捷指令标头」即可！');
+    console.log('\n🌐 国内免 VPN 直连建议：');
+    console.log('  在 Cloudflare「Workers 和 Pages -> ai-ledger -> 设置 -> 域和路由 -> 添加自定义域」绑定自己的域名，');
+    console.log('  详见保姆级图文手册：docs/CUSTOM_DOMAIN.md（以后升级只需运行 npm run upgrade）。\n');
   } finally {
     rl.close();
   }

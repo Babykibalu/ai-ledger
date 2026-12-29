@@ -13,7 +13,8 @@ export type TransactionSource =
   | 'manual'
   | 'offline_sync'
   | 'csv_import'
-  | 'web_ai';
+  | 'web_ai'
+  | 'recurring';
 export type AIProviderId = 'auto' | 'gemini' | 'openai' | 'fallback';
 
 /** 交易记录（API 返回形态；布尔值已由数据库 0/1 转换） */
@@ -507,8 +508,76 @@ export interface AuthStatusResponse {
   authenticated: boolean;
   /** 服务端是否已配置 PIN */
   pinConfigured: boolean;
+  /** 是否已绑定生物识别通行密钥（Passkey） */
+  passkeysConfigured?: boolean;
   /** 可用的 AI 提供方（取决于是否配置密钥） */
   providers: { gemini: boolean; openai: boolean };
+}
+
+export interface PasskeyCredentialDTO {
+  id: string;
+  deviceName: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
+export type RecurringFrequency = 'monthly' | 'weekly' | 'yearly';
+
+export interface RecurringRuleDTO {
+  id: string;
+  name: string;
+  type: 'expense' | 'income' | 'transfer';
+  amountCents: number;
+  currency: string;
+  category: string;
+  subcategory: string;
+  merchant: string;
+  payment: string;
+  toAccount?: string;
+  remark: string;
+  isReimbursable: boolean;
+  frequency: RecurringFrequency;
+  dayOfMonth: number;
+  dayOfWeek: number;
+  monthOfYear: number;
+  nextRunDate: string;
+  remainingInstallments: number | null;
+  totalInstallments: number | null;
+  active: boolean;
+  lastRunDate: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateRecurringRuleInput {
+  name: string;
+  type?: 'expense' | 'income' | 'transfer';
+  amountCents: number;
+  category: string;
+  subcategory?: string;
+  merchant?: string;
+  payment?: string;
+  toAccount?: string;
+  remark?: string;
+  isReimbursable?: boolean;
+  frequency?: RecurringFrequency;
+  dayOfMonth?: number;
+  dayOfWeek?: number;
+  monthOfYear?: number;
+  nextRunDate?: string;
+  totalInstallments?: number | null;
+  remainingInstallments?: number | null;
+  active?: boolean;
+}
+
+export interface UpdateRecurringRuleInput extends Partial<CreateRecurringRuleInput> {}
+
+export interface RunRecurringResponse {
+  ok: true;
+  checked: number;
+  created: number;
+  skipped: number;
+  createdIds: string[];
 }
 
 /** POST /api/auth/login */
@@ -567,6 +636,7 @@ export interface FullBackupPayload {
     settings: BackupSettingEntry[];
     accounts?: BackupAccountEntry[];
     categoryBudgets?: CategoryBudgetDTO[];
+    recurringRules?: RecurringRuleDTO[];
   };
 }
 
@@ -578,6 +648,7 @@ export interface BackupImportCounts {
   settings: number;
   accounts?: number;
   categoryBudgets?: number;
+  recurringRules?: number;
 }
 
 /** POST /api/backup/import 返回结构 */

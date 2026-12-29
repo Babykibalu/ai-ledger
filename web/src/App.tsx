@@ -9,6 +9,7 @@ import {
   listTransactions,
   loadCachedProviders,
   loadCachedSettings,
+  logoutServer,
   saveCachedProviders,
   saveCachedSettings,
   setToken,
@@ -60,11 +61,14 @@ export default function App() {
 
   const logout = useCallback(() => {
     setToken(null);
+    void logoutServer().catch(() => {});
     setSettings(undefined);
     setServerOffline(false);
     setFailed(false);
     setAuth(prev => ({
-      authenticated: false, pinConfigured: prev?.pinConfigured ?? true,
+      authenticated: false,
+      pinConfigured: prev?.pinConfigured ?? true,
+      passkeysConfigured: prev?.passkeysConfigured ?? false,
       providers: prev?.providers ?? { gemini: false, openai: false },
     }));
   }, []);
@@ -126,6 +130,7 @@ export default function App() {
   }, [themeState.setTheme]);
 
   if (auth && !auth.authenticated) return <AuthGate pinConfigured={auth.pinConfigured}
+    passkeysConfigured={auth.passkeysConfigured}
     onSuccess={() => { setFailed(false); setServerOffline(false); setAuth({ ...auth, authenticated: true }); }} />;
   if (failed) return <main className="app-shell flex min-h-dvh items-center justify-center">
     <section className="card w-full max-w-sm space-y-4 text-center">

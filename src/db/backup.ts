@@ -15,6 +15,8 @@ import type {
   DebtRecordDTO,
   FullBackupPayload,
   MerchantRuleDTO,
+  RecurringFrequency,
+  RecurringRuleDTO,
   ReimbursePayoutDTO,
   ThemeId,
   TransactionDTO,
@@ -29,6 +31,14 @@ import { nowIso, sqliteToIso } from '../utils/time';
 import { ACCOUNT_KINDS, defaultAccountVisual, type AccountRow } from './accounts';
 import { budgetRowToDTO, type CategoryBudgetRow } from './budgets';
 import { debtRowToDTO, type DebtRecordRow } from './debts';
+import {
+  RECURRING_FREQUENCIES,
+  RECURRING_TYPES,
+  isValidYmd,
+  recurringRowToDTO,
+  type RecurringRuleRow,
+  type RecurringRuleType,
+} from './recurring';
 import { payoutRowToDTO, type ReimbursePayoutRow } from './reimbursements';
 import { rowToDTO, type TransactionRow } from './transactions';
 
@@ -55,6 +65,7 @@ export interface ValidatedBackupData {
   settings: Array<{ key: string; value: string; updatedAt: string }>;
   accounts: BackupAccountEntry[];
   categoryBudgets: CategoryBudgetDTO[];
+  recurringRules: RecurringRuleDTO[];
 }
 
 const SAFE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -72,6 +83,7 @@ const MAX_RULES = 2_000;
 const MAX_SETTINGS = 100;
 const MAX_ACCOUNTS = 200;
 const MAX_BUDGETS = 200;
+const MAX_RECURRING = 500;
 const BATCH_CHUNK_SIZE = 100;
 
 function invalid(msg: string): never {
@@ -188,6 +200,7 @@ export function validateBackupPayload(raw: unknown, now: string = nowIso()): Val
   const rawSettings = asArray(data.settings, 'data.settings', MAX_SETTINGS);
   const rawAccounts = asArray(data.accounts, 'data.accounts', MAX_ACCOUNTS);
   const rawBudgets = asArray(data.categoryBudgets, 'data.categoryBudgets', MAX_BUDGETS);
+  const rawRecurring = asArray(data.recurringRules, 'data.recurringRules', MAX_RECURRING);
 
   const transactions: TransactionDTO[] = rawTxs.map((item, idx) => {
     const label = `transactions[${idx}]`;
@@ -377,7 +390,75 @@ export function validateBackupPayload(raw: unknown, now: string = nowIso()): Val
     };
   });
 
-  return { transactions, reimbursePayouts, debtRecords, merchantRules, settings, accounts, categoryBudgets };
+  const recurringRules: RecurringRuleDTO[] = rawRecurring.map((item, idx) => {
+    const label = `recurringRules[${idx}]`;
+    const o = asObject(item, label);
+    const id = reqId(o.id, label);
+    const name = optStr(o.name, 40, `${label}.name`);
+    if (!name) invalid(`${label} 缺少 name`);
+    const type: RecurringRuleType =
+      o.type === undefined
+        ? 'expense'
+        : RECURRING_TYPES.includes(o.type as RecurringRuleType)
+          ? (o.type as RecurringRuleType)
+          : invalid(`${label} type 非法`);
+    const amountCents = reqAmount(o.amountCents, label);
+    const currency = optCurrency(o.currency, label);
+    const rawCat = typeof o.category === 'string' ? o.category.trim() : '';
+    if (!rawCat) invalid(`${label} 缺少 category`);
+    const category = SAFE_CAT_ID_RE.test(rawCat) ? rawCat : resolveCategory(rawCat).id;
+    const merchant = optStr(o.merchant, 60, `${label}.merchant`, name) || name;
+    const frequency: RecurringFrequency =
+      o.frequency === undefined
+        ? 'monthly'
+        : RECURRING_FREQUENCIES.includes(o.frequency as RecurringFrequency)
+          ? (o.frequency as RecurringFrequency)
+          : invalid(`${label} frequency 非法`);
+    const parseIntOpt = (v: unknown, min: number, max: number, dflt: number, field: string) => {
+      if (v === undefined) return dflt;
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) invalid(`${label}.${field} 非法`);
+      return v;
+    };
+    const parseNullableInt = (v: unknown, min: number, max: number, field: string): number | null => {
+      if (v === undefined || v === null) return null;
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) invalid(`${label}.${field} 非法`);
+      return v;
+    };
+    if (!isValidYmd(o.nextRunDate)) invalid(`${label}.nextRunDate 必须是 YYYY-MM-DD`);
+    const lastRunDate =
+      o.lastRunDate === undefined || o.lastRunDate === null
+        ? null
+        : isValidYmd(o.lastRunDate)
+          ? o.lastRunDate
+          : invalid(`${label}.lastRunDate 非法`);
+    return {
+      id,
+      name,
+      type,
+      amountCents,
+      currency,
+      category,
+      subcategory: optStr(o.subcategory, 30, `${label}.subcategory`),
+      merchant,
+      payment: optStr(o.payment, 30, `${label}.payment`, '微信支付') || '微信支付',
+      toAccount: type === 'transfer' ? optStr(o.toAccount, 30, `${label}.toAccount`) : '',
+      remark: optStr(o.remark, 200, `${label}.remark`),
+      isReimbursable: type === 'expense' ? optBool(o.isReimbursable, `${label}.isReimbursable`, false) : false,
+      frequency,
+      dayOfMonth: parseIntOpt(o.dayOfMonth, 1, 31, 1, 'dayOfMonth'),
+      dayOfWeek: parseIntOpt(o.dayOfWeek, 1, 7, 1, 'dayOfWeek'),
+      monthOfYear: parseIntOpt(o.monthOfYear, 1, 12, 1, 'monthOfYear'),
+      nextRunDate: o.nextRunDate,
+      remainingInstallments: parseNullableInt(o.remainingInstallments, 0, 360, 'remainingInstallments'),
+      totalInstallments: parseNullableInt(o.totalInstallments, 1, 360, 'totalInstallments'),
+      active: optBool(o.active, `${label}.active`, true),
+      lastRunDate,
+      createdAt: optDateTime(o.createdAt, now),
+      updatedAt: optDateTime(o.updatedAt, now),
+    };
+  });
+
+  return { transactions, reimbursePayouts, debtRecords, merchantRules, settings, accounts, categoryBudgets, recurringRules };
 }
 
 /** 导出全库业务表为结构化 JSON */
@@ -437,6 +518,16 @@ export async function exportFullBackup(db: D1Database): Promise<FullBackupPayloa
     /* 兼容尚未执行 0007 迁移的旧库或旧测试夹具 */
   }
 
+  let recurringRules: RecurringRuleDTO[] = [];
+  try {
+    const recRes = await db
+      .prepare('SELECT * FROM recurring_rules ORDER BY active DESC, next_run_date ASC, created_at ASC')
+      .all<RecurringRuleRow>();
+    recurringRules = (recRes?.results ?? []).map(recurringRowToDTO);
+  } catch {
+    /* 兼容尚未执行 0008 迁移的旧库或旧测试夹具 */
+  }
+
   return {
     format: 'ai-ledger-backup',
     version: 1,
@@ -449,6 +540,7 @@ export async function exportFullBackup(db: D1Database): Promise<FullBackupPayloa
       settings,
       ...(accounts.length ? { accounts } : {}),
       ...(categoryBudgets.length ? { categoryBudgets } : {}),
+      ...(recurringRules.length ? { recurringRules } : {}),
     },
   };
 }
@@ -581,6 +673,42 @@ export async function importFullBackup(db: D1Database, raw: unknown): Promise<Ba
       .bind(b.categoryId, b.monthlyBudgetCents, b.updatedAt),
   );
 
+  const recurringStmts = valid.recurringRules.map((r) =>
+    db
+      .prepare(
+        `INSERT OR IGNORE INTO recurring_rules (
+           id, name, type, amount_cents, currency, category, subcategory, merchant, payment, to_account,
+           remark, is_reimbursable, frequency, day_of_month, day_of_week, month_of_year, next_run_date,
+           remaining_installments, total_installments, active, last_run_date, created_at, updated_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)`,
+      )
+      .bind(
+        r.id,
+        r.name,
+        r.type,
+        r.amountCents,
+        r.currency,
+        r.category,
+        r.subcategory,
+        r.merchant,
+        r.payment,
+        r.toAccount ?? '',
+        r.remark,
+        r.isReimbursable ? 1 : 0,
+        r.frequency,
+        r.dayOfMonth,
+        r.dayOfWeek,
+        r.monthOfYear,
+        r.nextRunDate,
+        r.remainingInstallments,
+        r.totalInstallments,
+        r.active ? 1 : 0,
+        r.lastRunDate,
+        r.createdAt,
+        r.updatedAt,
+      ),
+  );
+
   const txRes = await runChunkedInsertOrIgnore(db, txStmts);
   const payRes = await runChunkedInsertOrIgnore(db, payoutStmts);
   const debtRes = await runChunkedInsertOrIgnore(db, debtStmts);
@@ -588,6 +716,7 @@ export async function importFullBackup(db: D1Database, raw: unknown): Promise<Ba
   const setRes = await runChunkedInsertOrIgnore(db, settingStmts);
   const accRes = accountStmts.length ? await runChunkedInsertOrIgnore(db, accountStmts) : null;
   const budRes = budgetStmts.length ? await runChunkedInsertOrIgnore(db, budgetStmts) : null;
+  const recRes = recurringStmts.length ? await runChunkedInsertOrIgnore(db, recurringStmts) : null;
 
   const imported: BackupImportCounts = {
     transactions: txRes.imported,
@@ -597,6 +726,7 @@ export async function importFullBackup(db: D1Database, raw: unknown): Promise<Ba
     settings: setRes.imported,
     ...(accRes ? { accounts: accRes.imported } : {}),
     ...(budRes ? { categoryBudgets: budRes.imported } : {}),
+    ...(recRes ? { recurringRules: recRes.imported } : {}),
   };
   const skipped: BackupImportCounts = {
     transactions: txRes.skipped,
@@ -606,6 +736,7 @@ export async function importFullBackup(db: D1Database, raw: unknown): Promise<Ba
     settings: setRes.skipped,
     ...(accRes ? { accounts: accRes.skipped } : {}),
     ...(budRes ? { categoryBudgets: budRes.skipped } : {}),
+    ...(recRes ? { recurringRules: recRes.skipped } : {}),
   };
 
   return { ok: true, imported, skipped };

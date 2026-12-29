@@ -348,22 +348,67 @@ async function runComparePeriods(
   };
 }
 
+interface RecurringRuleSqlRow {
+  id: string;
+  name: string;
+  type: string;
+  amount_cents: number;
+  category: string;
+  subcategory: string;
+  merchant: string;
+  payment: string;
+  frequency: 'monthly' | 'weekly' | 'yearly';
+  next_run_date: string;
+  remaining_installments: number | null;
+  total_installments: number | null;
+  active: number;
+  last_run_date: string | null;
+}
+
+const FREQ_LABELS: Record<string, string> = {
+  monthly: '每月',
+  weekly: '每周',
+  yearly: '每年',
+};
+
+function toMonthlyEquivalentCents(amountCents: number, frequency: string): number {
+  if (frequency === 'weekly') return Math.round((amountCents * 52) / 12);
+  if (frequency === 'yearly') return Math.round(amountCents / 12);
+  return amountCents;
+}
+
 async function runQuerySpecialLedgers(
   db: D1Database,
   args: Record<string, unknown>,
+  custom: CustomCategory[],
 ): Promise<ToolExecutionResult> {
   const scopeRaw = cleanStr(args.scope, 20);
-  const scope = scopeRaw && ['all', 'reimburse', 'debts', 'subscriptions'].includes(scopeRaw) ? scopeRaw : 'all';
+  const scope =
+    scopeRaw && ['all', 'reimburse', 'debts', 'subscriptions', 'recurring'].includes(scopeRaw) ? scopeRaw : 'all';
 
   const needReimb = scope === 'all' || scope === 'reimburse';
   const needDebt = scope === 'all' || scope === 'debts';
   const needSub = scope === 'all' || scope === 'subscriptions';
+  const needRecurring = scope === 'all' || scope === 'recurring';
 
-  const [reimbPool, payouts, debts, subs] = await Promise.all([
+  const [reimbPool, payouts, debts, subs, recurringResult] = await Promise.all([
     needReimb ? getReimbursePoolSummary(db) : Promise.resolve(null),
     needReimb ? listReimbursePayouts(db, 10) : Promise.resolve(null),
     needDebt ? getDebtSummary(db, 30) : Promise.resolve(null),
     needSub ? computeSubscriptions(db) : Promise.resolve(null),
+    needRecurring
+      ? db
+          .prepare(
+            `SELECT id, name, type, amount_cents, category, subcategory, merchant, payment,
+                    frequency, next_run_date, remaining_installments, total_installments, active, last_run_date
+             FROM recurring_rules
+             WHERE active = 1
+             ORDER BY next_run_date ASC, amount_cents DESC`,
+          )
+          .all<RecurringRuleSqlRow>()
+          .then((r) => ({ ok: true as const, rows: r.results ?? [] }))
+          .catch(() => ({ ok: false as const, rows: [] as RecurringRuleSqlRow[] }))
+      : Promise.resolve(null),
   ]);
 
   const data: Record<string, unknown> = { scope };
@@ -406,6 +451,47 @@ async function runQuerySpecialLedgers(
       daysUntilNext: s.daysUntilNext,
     }));
   }
+  if (recurringResult) {
+    if (!recurringResult.ok) {
+      data.recurring = { unavailable: true, message: '固定账单表尚未初始化' };
+    } else {
+      let estimatedMonthlyExpenseCents = 0;
+      let estimatedMonthlyIncomeCents = 0;
+      let installmentsCount = 0;
+      const items = recurringResult.rows.map((r) => {
+        const amt = Number(r.amount_cents ?? 0);
+        const monthlyEq = toMonthlyEquivalentCents(amt, r.frequency);
+        if (r.type === 'expense') estimatedMonthlyExpenseCents += monthlyEq;
+        else if (r.type === 'income') estimatedMonthlyIncomeCents += monthlyEq;
+        const remaining = r.remaining_installments != null ? Number(r.remaining_installments) : null;
+        const total = r.total_installments != null ? Number(r.total_installments) : null;
+        if (remaining != null) installmentsCount += 1;
+        return {
+          name: r.name,
+          type: r.type,
+          amountYuan: yuan(amt),
+          category: categoryName(r.category, custom),
+          subcategory: r.subcategory,
+          merchant: r.merchant,
+          payment: r.payment,
+          frequency: r.frequency,
+          frequencyLabel: FREQ_LABELS[r.frequency] ?? r.frequency,
+          nextRunDate: r.next_run_date,
+          ...(remaining != null ? { remainingInstallments: remaining } : {}),
+          ...(total != null ? { totalInstallments: total } : {}),
+          ...(r.last_run_date ? { lastRunDate: r.last_run_date } : {}),
+        };
+      });
+      data.recurring = {
+        activeCount: items.length,
+        installmentsCount,
+        estimatedMonthlyExpenseCents,
+        estimatedMonthlyExpenseYuan: yuan(estimatedMonthlyExpenseCents),
+        estimatedMonthlyIncomeYuan: yuan(estimatedMonthlyIncomeCents),
+        items,
+      };
+    }
+  }
 
   const scopeLabel =
     scope === 'reimburse'
@@ -414,7 +500,9 @@ async function runQuerySpecialLedgers(
         ? '借还账本'
         : scope === 'subscriptions'
           ? '周期订阅'
-          : '报销池、借还账本与订阅';
+          : scope === 'recurring'
+            ? '固定账单与分期计划'
+            : '报销池、借还、订阅与固定账单';
 
   return {
     toolLabel: `📒 正在查询${scopeLabel}…`,
@@ -652,7 +740,8 @@ export function previewToolLabel(name: string, args: Record<string, unknown>, cu
     if (s === 'reimburse') return '📒 正在查询独立报销池…';
     if (s === 'debts') return '📒 正在查询借还往来账本…';
     if (s === 'subscriptions') return '📒 正在查询周期订阅账单…';
-    return '📒 正在查询报销池、借还与订阅…';
+    if (s === 'recurring') return '📒 正在查询固定账单与分期计划…';
+    return '📒 正在查询报销池、借还、订阅与固定账单…';
   }
   if (name === 'query_accounts_and_budgets') {
     const s = cleanStr(args.scope, 20);
@@ -671,7 +760,7 @@ export async function executeAssistantTool(
 ): Promise<ToolExecutionResult> {
   if (name === 'query_transactions') return runQueryTransactions(db, args, custom);
   if (name === 'compare_periods') return runComparePeriods(db, args, custom);
-  if (name === 'query_special_ledgers') return runQuerySpecialLedgers(db, args);
+  if (name === 'query_special_ledgers') return runQuerySpecialLedgers(db, args, custom);
   if (name === 'query_accounts_and_budgets') return runQueryAccountsAndBudgets(db, args, custom);
   return {
     toolLabel: '🔍 未知查询工具',
@@ -726,14 +815,14 @@ function rawToolSpecs(custom: CustomCategory[]): RawToolSpec[] {
     },
     {
       name: 'query_special_ledgers',
-      description: '查询独立报销池总账与近期打款、借还往来按人净余额明细，以及周期性订阅扣款提醒。',
+      description: '查询独立报销池总账与近期打款、借还往来按人净余额明细、周期性订阅扣款提醒，以及启用中的固定账单与分期自动入账计划（含月均固定支出估算、下次入账日期与剩余分期期数）。',
       parameters: {
         type: 'object',
         properties: {
           scope: {
             type: 'string',
-            enum: ['all', 'reimburse', 'debts', 'subscriptions'],
-            description: '查询范围：all（全部）、reimburse（报销池）、debts（借还按人明细）、subscriptions（周期订阅）',
+            enum: ['all', 'reimburse', 'debts', 'subscriptions', 'recurring'],
+            description: '查询范围：all（全部）、reimburse（报销池）、debts（借还按人明细）、subscriptions（周期订阅）、recurring（固定账单与分期计划）',
           },
         },
       },

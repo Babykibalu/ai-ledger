@@ -24,6 +24,7 @@ export const TX_SOURCES: readonly TransactionSource[] = [
   'offline_sync',
   'csv_import',
   'web_ai',
+  'recurring',
 ];
 
 const UUIDISH_RE = /^[A-Za-z0-9_-]{8,64}$/;

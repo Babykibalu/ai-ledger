@@ -1,0 +1,83 @@
+# 供 Fork 仓库的朋友手动一键部署到自己的 Cloudflare 账号
+#
+# 使用前在你的 GitHub 仓库进入「Settings -> Secrets and variables -> Actions -> New repository secret」添加：
+#   1. CLOUDFLARE_API_TOKEN  : Cloudflare API 令牌（需具备 Workers Scripts:Edit 与 D1:Edit 权限）
+#   2. CLOUDFLARE_ACCOUNT_ID : 你的 Cloudflare Account ID
+#   3. D1_DATABASE_ID        : 你的 D1 数据库 ai-ledger-db 的 UUID
+#   （可选）WORKER_NAME      : 自定义 Worker 名称，留空默认 ai-ledger
+#
+# 注意：APP_ACCESS_PIN / API_BEARER_TOKEN / GEMINI_API_KEY 等敏感密钥仍保存在 Cloudflare Worker Secrets 中，
+#       本工作流绝不会覆盖你的已有密钥。
+
+name: Deploy to Cloudflare Workers
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_migrations:
+        description: "部署前自动执行远端 D1 增量迁移（推荐勾选）"
+        type: boolean
+        default: true
+      database_name:
+        description: "D1 数据库名称"
+        type: string
+        default: "ai-ledger-db"
+
+jobs:
+  deploy:
+    name: Build, Migrate & Deploy
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+      D1_DATABASE_ID: ${{ secrets.D1_DATABASE_ID }}
+      WORKER_NAME: ${{ secrets.WORKER_NAME }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate required secrets
+        shell: bash
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ] || [ -z "$D1_DATABASE_ID" ]; then
+            echo "::error::请先在仓库 Settings -> Secrets -> Actions 配置 CLOUDFLARE_API_TOKEN、CLOUDFLARE_ACCOUNT_ID 和 D1_DATABASE_ID。"
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate wrangler.jsonc from template
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            let cfg = fs.readFileSync("wrangler.example.jsonc", "utf8");
+            cfg = cfg.replace(/"database_id"\s*:\s*"[^"]+"/, `"database_id": "${process.env.D1_DATABASE_ID}"`);
+            const dbName = process.env.INPUT_DB_NAME || "ai-ledger-db";
+            cfg = cfg.replace(/"database_name"\s*:\s*"[^"]+"/, `"database_name": "${dbName}"`);
+            if (process.env.WORKER_NAME) {
+              cfg = cfg.replace(/"name"\s*:\s*"[^"]+"/, `"name": "${process.env.WORKER_NAME}"`);
+            }
+            fs.writeFileSync("wrangler.jsonc", cfg, "utf8");
+          '
+        env:
+          INPUT_DB_NAME: ${{ inputs.database_name }}
+
+      - name: Typecheck & Test
+        run: |
+          npm run typecheck
+          npx tsc -p tsconfig.web.json --noEmit
+          npm test
+
+      - name: Apply Remote D1 Migrations
+        if: ${{ inputs.run_migrations }}
+        run: npx wrangler d1 migrations apply "${{ inputs.database_name }}" --remote
+
+      - name: Build & Deploy Worker
+        run: npm run deploy

@@ -657,13 +657,23 @@ async function dbEnhancedLocalChat(ctx: ChatContext): Promise<ChatResult> {
     }
   }
 
-  // 2) 报销 / 借还 / 订阅专项账本
-  if (/报销|借还|欠款|欠我|我欠|谁欠|订阅|会员|续费/.test(q)) {
-    const scope = /借还|欠款|欠我|我欠|谁欠/.test(q)
-      ? 'debts'
-      : /报销/.test(q)
-        ? 'reimburse'
-        : 'subscriptions';
+  // 2) 报销 / 借还 / 订阅 / 固定账单与分期专项账本
+  const askRecurring = /固定账单|固定支出|每月固定|分期|还有几期|剩余.*期|自动入账|定期扣款|(?:房租|房贷).*(?:固定|自动|下次|每月)|(?:固定|自动|下次).*(?:房租|房贷)/.test(q);
+  const askReimb = /报销/.test(q);
+  const askDebts = /借还|欠款|欠我|我欠|谁欠/.test(q);
+  const askSubs = /订阅|会员|续费/.test(q);
+  if (askReimb || askDebts || askSubs || askRecurring) {
+    const hits = [askReimb, askDebts, askSubs, askRecurring].filter(Boolean).length;
+    const scope =
+      hits > 1
+        ? 'all'
+        : askRecurring
+          ? 'recurring'
+          : askDebts
+            ? 'debts'
+            : askReimb
+              ? 'reimburse'
+              : 'subscriptions';
     ctx.callbacks?.onTool?.(previewToolLabel('query_special_ledgers', { scope }, ctx.customCategories));
     const res = await executeAssistantTool(db, 'query_special_ledgers', { scope }, ctx.customCategories);
     links.push(...res.links);
@@ -671,14 +681,31 @@ async function dbEnhancedLocalChat(ctx: ChatContext): Promise<ChatResult> {
       reimbursePool?: { expenseYuan: number; payoutYuan: number; balanceYuan: number; status: string };
       debts?: { receivableYuan: number; payableYuan: number; activePeopleCount: number; people: Array<{ person: string; netYuan: number; relation: string }> };
       subscriptions?: Array<{ merchant: string; amountYuan: number; periodDays: number; daysUntilNext: number }>;
+      recurring?: {
+        unavailable?: boolean;
+        message?: string;
+        activeCount?: number;
+        installmentsCount?: number;
+        estimatedMonthlyExpenseYuan?: number;
+        estimatedMonthlyIncomeYuan?: number;
+        items?: Array<{
+          name: string;
+          type: string;
+          amountYuan: number;
+          frequencyLabel: string;
+          nextRunDate: string;
+          remainingInstallments?: number;
+          totalInstallments?: number;
+        }>;
+      };
     };
-    if (data.reimbursePool) {
+    if (askReimb && data.reimbursePool) {
       const rp = data.reimbursePool;
       parts.push(
         `报销池：累计垫付 ${fmtYuanNum(rp.expenseYuan)}，已到账 ${fmtYuanNum(rp.payoutYuan)}，当前${rp.status} ${fmtYuanNum(Math.abs(rp.balanceYuan))}。`,
       );
     }
-    if (data.debts) {
+    if (askDebts && data.debts) {
       const dbInfo = data.debts;
       if (dbInfo.activePeopleCount === 0) {
         parts.push('当前没有未结清的借还往来。');
@@ -693,13 +720,40 @@ async function dbEnhancedLocalChat(ctx: ChatContext): Promise<ChatResult> {
         );
       }
     }
-    if (data.subscriptions) {
+    if (askSubs && data.subscriptions) {
       parts.push(
         data.subscriptions.length
           ? `周期订阅（${data.subscriptions.length}项）：` +
               data.subscriptions.map((s) => `${s.merchant} ${fmtYuanNum(s.amountYuan)}/${s.periodDays}天（${s.daysUntilNext}天后）`).join('；') + '。'
           : '暂无识别到的周期性订阅扣款。',
       );
+    }
+    if (askRecurring && data.recurring) {
+      const rec = data.recurring;
+      if (rec.unavailable) {
+        parts.push(rec.message ?? '暂未查询到固定账单数据。');
+      } else if (!rec.items?.length) {
+        parts.push('当前没有启用中的固定账单或分期计划，可在「设置 → 固定账单与分期」中添加。');
+      } else {
+        const incPart =
+          Number(rec.estimatedMonthlyIncomeYuan ?? 0) > 0
+            ? `，月均固定收入 ${fmtYuanNum(rec.estimatedMonthlyIncomeYuan)}`
+            : '';
+        parts.push(
+          `启用中固定账单/分期共 ${rec.activeCount ?? rec.items.length} 项，估算月均固定支出 ${fmtYuanNum(rec.estimatedMonthlyExpenseYuan)}${incPart}。`,
+        );
+        const detailText = rec.items
+          .slice(0, 6)
+          .map((r) => {
+            const inst =
+              r.remainingInstallments != null
+                ? `，剩余 ${r.remainingInstallments}${r.totalInstallments != null ? `/${r.totalInstallments}` : ''} 期`
+                : '';
+            return `${r.name} ${fmtYuanNum(r.amountYuan)}/${r.frequencyLabel}（下次 ${r.nextRunDate}${inst}）`;
+          })
+          .join('；');
+        parts.push(`明细：${detailText}。`);
+      }
     }
   }
 
@@ -798,6 +852,7 @@ async function dbEnhancedLocalChat(ctx: ChatContext): Promise<ChatResult> {
     !periods.comparePair &&
     !askAccounts &&
     !askCatBudgets &&
+    !askRecurring &&
     (Boolean(keyword) || Boolean(periods.year) || (Boolean(periods.month) && periods.month !== ctx.month) || (Boolean(category) && /多少|一共|花了|明细|统计|最大/.test(q)) || /最大一笔|最贵|大额/.test(q));
   if (needTxQuery) {
     const args: Record<string, unknown> = {

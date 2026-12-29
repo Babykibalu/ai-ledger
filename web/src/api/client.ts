@@ -2,12 +2,14 @@ import type {
   AccountDTO, AccountsSummaryResponse, ApiError, AppSettings, AssistantChatRequest,
   AssistantChatResponse, AuthStatusResponse, BackupImportResponse, BillImportCommitResponse,
   BillImportParseResponse, BillImportPreviewRow, BillImportRawRow, CategoryBudgetDTO,
-  CreateAccountInput, CreateDebtRecordInput, CreateReimbursePayoutInput, CreateTransactionInput,
-  DebtRecordDTO, DebtSummaryResponse, IngestItemResult, IngestRequest, IngestResponse,
-  ListTransactionsQuery, ListTransactionsResponse, LoginRequest, LoginResponse,
-  MerchantRuleDTO, ReimbursePayoutDTO, ReimburseSummaryResponse, StatsResponse, SubscriptionAlert,
+  CreateAccountInput, CreateDebtRecordInput, CreateRecurringRuleInput, CreateReimbursePayoutInput,
+  CreateTransactionInput, DebtRecordDTO, DebtSummaryResponse, IngestItemResult, IngestRequest,
+  IngestResponse, ListTransactionsQuery, ListTransactionsResponse, LoginRequest, LoginResponse,
+  MerchantRuleDTO, PasskeyCredentialDTO, RecurringRuleDTO, ReimbursePayoutDTO,
+  ReimburseSummaryResponse, RunRecurringResponse, StatsResponse, SubscriptionAlert,
   TransactionDTO, UndoLatestResponse, UpdateAccountInput, UpdateDebtRecordInput,
-  UpdateReimbursePayoutInput, UpdateSettingsInput, UpdateTransactionInput, YearlyStatsResponse,
+  UpdateRecurringRuleInput, UpdateReimbursePayoutInput, UpdateSettingsInput,
+  UpdateTransactionInput, YearlyStatsResponse,
 } from '@shared/types';
 import { clearAllApiCache, readCachedApi, writeCachedApi } from '../offline/idbCache';
 
@@ -24,6 +26,7 @@ const CACHEABLE_READ_PREFIXES = [
   '/subscriptions',
   '/accounts',
   '/budgets',
+  '/recurring',
 ];
 
 function isCacheableRead(path: string, method: string, download: boolean): boolean {
@@ -141,7 +144,14 @@ async function request<T>(
   const timer = window.setTimeout(() => controller.abort(), timeoutMs);
   let response: Response;
   try {
-    response = await fetch('/api' + path, { method, headers, body, cache: 'no-store', signal: controller.signal });
+    response = await fetch('/api' + path, {
+      method,
+      headers,
+      body,
+      credentials: 'same-origin',
+      cache: 'no-store',
+      signal: controller.signal,
+    });
   } catch {
     const cached = await tryOfflineFallback();
     if (cached !== null) return cached;
@@ -181,6 +191,196 @@ export const getAuthStatus = (timeoutMs = 6500) =>
 
 export async function login(pin: string) {
   const result = await request<LoginResponse>('/auth/login', 'POST', { pin } satisfies LoginRequest, false, 8000);
+  if (result.ok && result.token) setToken(result.token);
+  return result;
+}
+
+export async function logoutServer(): Promise<void> {
+  try {
+    if (navigator.onLine) {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin', cache: 'no-store' });
+    }
+  } catch {
+    // 离线或网络异常不影响本地清理退出
+  } finally {
+    setToken(null);
+  }
+}
+
+function bufToB64url(input: ArrayBuffer | ArrayBufferView): string {
+  const bytes = input instanceof ArrayBuffer
+    ? new Uint8Array(input)
+    : new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function b64urlToBuf(input: string): ArrayBuffer {
+  const normalized = input.replace(/-/g, '+').replace(/_/g, '/');
+  const pad = normalized.length % 4 === 0 ? '' : '='.repeat(4 - (normalized.length % 4));
+  const bin = atob(normalized + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out.buffer;
+}
+
+export function isPasskeySupported(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    window.isSecureContext === true &&
+    typeof window.PublicKeyCredential !== 'undefined' &&
+    typeof navigator.credentials?.create === 'function' &&
+    typeof navigator.credentials?.get === 'function'
+  );
+}
+
+export const listPasskeys = (): Promise<{ items: PasskeyCredentialDTO[] }> =>
+  request<{ items: PasskeyCredentialDTO[] }>('/auth/passkeys');
+
+export const deletePasskey = (id: string): Promise<{ ok: true }> =>
+  request<{ ok: true }>('/auth/passkeys/' + encodeURIComponent(id), 'DELETE');
+
+interface PasskeyRegisterOptionsPayload {
+  challenge: string;
+  rp: { name: string; id: string };
+  user: { id: string; name: string; displayName: string };
+  pubKeyCredParams: PublicKeyCredentialParameters[];
+  timeout?: number;
+  attestation?: AttestationConveyancePreference;
+  authenticatorSelection?: AuthenticatorSelectionCriteria;
+  excludeCredentials?: Array<{ type: PublicKeyCredentialType; id: string; transports?: AuthenticatorTransport[] }>;
+}
+
+export async function registerPasskey(deviceName?: string): Promise<PasskeyCredentialDTO> {
+  if (!isPasskeySupported()) {
+    throw new ApiRequestError('当前浏览器或环境不支持面容 ID / 通行密钥（需 HTTPS）', 0, 'WEBAUTHN_UNSUPPORTED');
+  }
+  const opts = await request<PasskeyRegisterOptionsPayload>('/auth/passkey/register/options', 'POST', undefined, false, 10_000);
+  const publicKey: PublicKeyCredentialCreationOptions = {
+    challenge: b64urlToBuf(opts.challenge),
+    rp: opts.rp,
+    user: {
+      id: b64urlToBuf(opts.user.id),
+      name: opts.user.name,
+      displayName: opts.user.displayName,
+    },
+    pubKeyCredParams: opts.pubKeyCredParams,
+    timeout: opts.timeout ?? 60_000,
+    attestation: opts.attestation ?? 'none',
+    authenticatorSelection: opts.authenticatorSelection,
+    excludeCredentials: (opts.excludeCredentials ?? []).map((item) => ({
+      type: item.type,
+      id: b64urlToBuf(item.id),
+      ...(item.transports?.length ? { transports: item.transports } : {}),
+    })),
+  };
+
+  let credential: Credential | null;
+  try {
+    credential = await navigator.credentials.create({ publicKey });
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    if (name === 'NotAllowedError') {
+      throw new ApiRequestError('已取消或未完成生物识别验证', 0, 'PASSKEY_CANCELLED');
+    }
+    if (name === 'InvalidStateError') {
+      throw new ApiRequestError('该设备已绑定过通行密钥，无需重复添加', 0, 'PASSKEY_EXISTS');
+    }
+    throw new ApiRequestError(err instanceof Error ? err.message : '创建通行密钥失败', 0, 'PASSKEY_ERROR');
+  }
+
+  const pkCred = credential as PublicKeyCredential | null;
+  if (!pkCred) throw new ApiRequestError('未能创建通行密钥', 0, 'PASSKEY_ERROR');
+  const att = pkCred.response as AuthenticatorAttestationResponse & {
+    getAuthenticatorData?: () => ArrayBuffer;
+    getPublicKey?: () => ArrayBuffer | null;
+    getPublicKeyAlgorithm?: () => number;
+    getTransports?: () => string[];
+  };
+
+  const authDataBuf = typeof att.getAuthenticatorData === 'function' ? att.getAuthenticatorData() : null;
+  const spkiBuf = typeof att.getPublicKey === 'function' ? att.getPublicKey() : null;
+  const alg = typeof att.getPublicKeyAlgorithm === 'function' ? att.getPublicKeyAlgorithm() : undefined;
+  const transports = typeof att.getTransports === 'function' ? att.getTransports() : undefined;
+
+  return request<PasskeyCredentialDTO>(
+    '/auth/passkey/register/verify',
+    'POST',
+    {
+      id: pkCred.id,
+      rawId: bufToB64url(pkCred.rawId),
+      deviceName: deviceName?.trim() || undefined,
+      response: {
+        clientDataJSON: bufToB64url(att.clientDataJSON),
+        attestationObject: bufToB64url(att.attestationObject),
+        ...(authDataBuf ? { authenticatorData: bufToB64url(authDataBuf) } : {}),
+        ...(spkiBuf ? { publicKey: bufToB64url(spkiBuf) } : {}),
+        ...(typeof alg === 'number' ? { publicKeyAlgorithm: alg } : {}),
+        ...(Array.isArray(transports) ? { transports } : {}),
+      },
+    },
+    false,
+    12_000,
+  );
+}
+
+interface PasskeyLoginOptionsPayload {
+  challenge: string;
+  rpId: string;
+  timeout?: number;
+  userVerification?: UserVerificationRequirement;
+  allowCredentials?: Array<{ type: PublicKeyCredentialType; id: string; transports?: AuthenticatorTransport[] }>;
+}
+
+export async function loginWithPasskey(): Promise<LoginResponse> {
+  if (!isPasskeySupported()) {
+    throw new ApiRequestError('当前浏览器不支持通行密钥解锁', 0, 'WEBAUTHN_UNSUPPORTED');
+  }
+  const opts = await request<PasskeyLoginOptionsPayload>('/auth/passkey/login/options', 'POST', undefined, false, 10_000);
+  const publicKey: PublicKeyCredentialRequestOptions = {
+    challenge: b64urlToBuf(opts.challenge),
+    rpId: opts.rpId,
+    timeout: opts.timeout ?? 60_000,
+    userVerification: opts.userVerification ?? 'required',
+    allowCredentials: (opts.allowCredentials ?? []).map((item) => ({
+      type: item.type,
+      id: b64urlToBuf(item.id),
+      ...(item.transports?.length ? { transports: item.transports } : {}),
+    })),
+  };
+
+  let credential: Credential | null;
+  try {
+    credential = await navigator.credentials.get({ publicKey });
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    if (name === 'NotAllowedError') {
+      throw new ApiRequestError('已取消生物识别验证，可改用 PIN 解锁', 0, 'PASSKEY_CANCELLED');
+    }
+    throw new ApiRequestError(err instanceof Error ? err.message : '生物识别验证失败', 0, 'PASSKEY_ERROR');
+  }
+
+  const pkCred = credential as PublicKeyCredential | null;
+  if (!pkCred) throw new ApiRequestError('未获取到通行密钥凭证', 0, 'PASSKEY_ERROR');
+  const assertion = pkCred.response as AuthenticatorAssertionResponse;
+
+  const result = await request<LoginResponse>(
+    '/auth/passkey/login/verify',
+    'POST',
+    {
+      id: pkCred.id,
+      rawId: bufToB64url(pkCred.rawId),
+      response: {
+        clientDataJSON: bufToB64url(assertion.clientDataJSON),
+        authenticatorData: bufToB64url(assertion.authenticatorData),
+        signature: bufToB64url(assertion.signature),
+        ...(assertion.userHandle ? { userHandle: bufToB64url(assertion.userHandle) } : {}),
+      },
+    },
+    false,
+    10_000,
+  );
   if (result.ok && result.token) setToken(result.token);
   return result;
 }
@@ -256,6 +456,16 @@ export const upsertCategoryBudget = (categoryId: string, monthlyBudgetCents: num
   request<CategoryBudgetDTO>('/budgets/' + encodeURIComponent(categoryId), 'PUT', { monthlyBudgetCents });
 export const deleteCategoryBudget = (categoryId: string): Promise<{ ok: true }> =>
   request<{ ok: true }>('/budgets/' + encodeURIComponent(categoryId), 'DELETE');
+export const listRecurringRules = (): Promise<{ items: RecurringRuleDTO[] }> =>
+  request<{ items: RecurringRuleDTO[] }>('/recurring');
+export const createRecurringRule = (input: CreateRecurringRuleInput): Promise<RecurringRuleDTO> =>
+  request<RecurringRuleDTO>('/recurring', 'POST', input);
+export const updateRecurringRule = (id: string, input: UpdateRecurringRuleInput): Promise<RecurringRuleDTO> =>
+  request<RecurringRuleDTO>('/recurring/' + encodeURIComponent(id), 'PATCH', input);
+export const deleteRecurringRule = (id: string): Promise<{ ok: true }> =>
+  request<{ ok: true }>('/recurring/' + encodeURIComponent(id), 'DELETE');
+export const runDueRecurringRules = (): Promise<RunRecurringResponse> =>
+  request<RunRecurringResponse>('/recurring/run-due', 'POST', undefined, false, 15_000);
 export const getSettings = (timeoutMs = 6500) =>
   request<AppSettings>('/settings', 'GET', undefined, false, timeoutMs);
 export const updateSettings = (input: UpdateSettingsInput) =>
@@ -307,6 +517,7 @@ export async function streamAssistantChat(
       method: 'POST',
       headers,
       body: JSON.stringify(req),
+      credentials: 'same-origin',
       cache: 'no-store',
       signal: controller.signal,
     });

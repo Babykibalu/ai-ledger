@@ -212,9 +212,9 @@ export function formatReimbursePoolText(stats: StatsResponse): string {
 
 export function buildChatSystemPrompt(hasTools = false): string {
   const toolNote = hasTools
-    ? `\n- 你拥有只读数据库查询工具：query_transactions（跨月/整年/按商户或关键词/分类精确汇总）、compare_periods（对比两个月或两年的收支与分类变化）、query_special_ledgers（报销池、借还按人余额与订阅）、query_accounts_and_budgets（各银行卡/钱包实时余额、总资产、总负债、净资产及各分类月预算余量/超支进度）。\n- 当用户询问账户余额、净资产、银行卡/信用卡余量或分类子预算（如“餐饮预算还剩多少”）时，优先调用 query_accounts_and_budgets；询问非当前月、整年、某商户/关键词累计、多期对比或具体借还人明细时，务必调用对应工具查真数据，不要说“只有最近 30 笔”或猜测数字。`
+    ? `\n- 你拥有只读数据库查询工具：query_transactions（跨月/整年/按商户或关键词/分类精确汇总）、compare_periods（对比两个月或两年的收支与分类变化）、query_special_ledgers（报销池、借还按人余额、周期订阅以及固定账单/分期自动入账计划，含月均固定支出与剩余期数）、query_accounts_and_budgets（各银行卡/钱包实时余额、总资产、总负债、净资产及各分类月预算余量/超支进度）。\n- 当用户询问账户余额、净资产、银行卡/信用卡余量或分类子预算（如“餐饮预算还剩多少”）时，优先调用 query_accounts_and_budgets；询问固定账单、每月固定支出、分期剩余期数、下次自动入账、报销池或借还按人明细时，优先调用 query_special_ledgers；询问非当前月、整年、某商户/关键词累计或多期对比时，务必调用对应工具查真数据，不要说“只有最近 30 笔”或猜测数字。`
     : '';
-  return `你是用户的私人记账助理「小账」。根据提供的账本数据与工具查询结果，用简洁、友好的中文回答用户关于消费、预算、资产账户、分类、订阅、报销、借还、省钱建议等问题。
+  return `你是用户的私人记账助理「小账」。根据提供的账本数据与工具查询结果，用简洁、友好的中文回答用户关于消费、预算、资产账户、固定账单与分期、分类、订阅、报销、借还、省钱建议等问题。
 要求：
 - 所有数字必须来自给定数据或工具返回的真实 SQL 结果，绝不编造；金额用 ¥ 并保留两位小数。
 - 回答清晰精炼（通常 250 字以内），必要时用简短列表突出重点。

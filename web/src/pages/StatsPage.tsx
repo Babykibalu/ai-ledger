@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AlertTriangle, ChevronLeft, ChevronRight, CreditCard, Download, Landmark, TrendingUp } from 'lucide-react';
+import { AlertTriangle, CalendarSync, ChevronLeft, ChevronRight, CreditCard, Download, Landmark, TrendingUp } from 'lucide-react';
 import type {
   AccountsSummaryResponse,
   CategoryBreakdownItem,
@@ -8,6 +8,7 @@ import type {
   DebtPoolSummary,
   LargeExpenseItem,
   PaymentBreakdownItem,
+  RecurringRuleDTO,
   ReimbursePoolSummary,
   StatsResponse,
   SubscriptionAlert,
@@ -16,12 +17,13 @@ import type {
   YearlyStatsResponse,
 } from '@shared/types';
 import { resolveCategory } from '@shared/categories';
-import { exportCsv, exportYearCsv, getAccountsSummary, getStats, getSubscriptions, getYearlyStats } from '../api/client';
+import { exportCsv, exportYearCsv, getAccountsSummary, getStats, getSubscriptions, getYearlyStats, listRecurringRules } from '../api/client';
 import { AccountsSheet } from '../components/AccountsSheet';
 import { BudgetRing } from '../components/BudgetRing';
 import { CategoryDetailSheet } from '../components/CategoryDetailSheet';
 import { CategoryIcon } from '../components/CategoryIcon';
 import { MoneyDisplay } from '../components/MoneyDisplay';
+import { RecurringSheet } from '../components/RecurringSheet';
 import { TrendBarChart, TrendLineChart, type TrendPoint } from '../components/TrendLineChart';
 import { addMonths, dateKey, formatMoney as money } from '../utils/format';
 
@@ -296,6 +298,47 @@ function CategoryBudgetsCard({
   </section>;
 }
 
+function RecurringStripCard({
+  rules,
+  onOpen,
+}: {
+  rules: readonly RecurringRuleDTO[];
+  onOpen: () => void;
+}) {
+  const active = rules.filter(r => r.active);
+  const estMonthly = active.reduce((sum, r) => {
+    if (r.type !== 'expense') return sum;
+    if (r.frequency === 'monthly') return sum + r.amountCents;
+    if (r.frequency === 'weekly') return sum + Math.round((r.amountCents * 52) / 12);
+    return sum + Math.round(r.amountCents / 12);
+  }, 0);
+  return <button type="button" onClick={onOpen}
+    className="card flex w-full items-center justify-between gap-3 !py-3 text-left transition-colors hover:border-accent/50">
+    <div className="flex min-w-0 items-center gap-2.5">
+      <span className="grid size-9 shrink-0 place-items-center rounded-2xl bg-[var(--accent-soft)] text-accent" aria-hidden="true">
+        <CalendarSync size={17} />
+      </span>
+      <div className="min-w-0 space-y-0.5">
+        <div className="flex items-center gap-1.5 text-xs font-semibold text-ink">
+          <span>固定账单与分期</span>
+          {active.length > 0 && <span className="rounded-md bg-[var(--card-soft)] px-1.5 py-0.5 text-[10px] font-medium text-muted">
+            {active.length} 条启用
+          </span>}
+        </div>
+        <div className="truncate text-[11px] text-muted">
+          {active.length > 0
+            ? `月均固定支出估算 ${money(estMonthly)} · 到期自动记账`
+            : '设置房租、订阅会员或分期免息，每日自动入账'}
+        </div>
+      </div>
+    </div>
+    <div className="flex shrink-0 items-center gap-1 text-xs font-semibold text-accent">
+      <span>管理</span>
+      <ChevronRight size={15} className="text-muted" aria-hidden="true" />
+    </div>
+  </button>;
+}
+
 function ReimbursePoolCard({ pool }: { pool?: ReimbursePoolSummary }) {
   if (!pool || (pool.expenseCount === 0 && pool.payoutCount === 0)) return null;
   const isPending = pool.balanceCents > 0;
@@ -515,6 +558,8 @@ export function StatsPage({
   const [yearly, setYearly] = useState<YearlyStatsResponse>();
   const [accounts, setAccounts] = useState<AccountsSummaryResponse>();
   const [accountsOpen, setAccountsOpen] = useState(false);
+  const [recurringRules, setRecurringRules] = useState<RecurringRuleDTO[]>([]);
+  const [recurringOpen, setRecurringOpen] = useState(false);
   const [alerts, setAlerts] = useState<SubscriptionAlert[]>([]);
   const [selected, setSelected] = useState('');
   const [detailCategory, setDetailCategory] = useState('');
@@ -531,6 +576,7 @@ export function StatsPage({
   useEffect(() => {
     let active = true;
     getAccountsSummary().then(data => { if (active) setAccounts(data); }).catch(() => {});
+    listRecurringRules().then(({ items }) => { if (active) setRecurringRules(items); }).catch(() => {});
     return () => { active = false; };
   }, [refreshKey, retry]);
 
@@ -759,6 +805,7 @@ export function StatsPage({
         </section>
 
         <NetWorthStripCard accounts={accounts} onOpen={() => setAccountsOpen(true)} />
+        <RecurringStripCard rules={recurringRules} onOpen={() => setRecurringOpen(true)} />
       </>}
 
       {section === 'trend' && <>
@@ -870,6 +917,12 @@ export function StatsPage({
       />}
       {accountsOpen && <AccountsSheet
         onClose={() => setAccountsOpen(false)}
+        onChanged={() => setRetry(n => n + 1)}
+        onToast={onToast}
+      />}
+      {recurringOpen && <RecurringSheet
+        customCategories={customCategories}
+        onClose={() => setRecurringOpen(false)}
         onChanged={() => setRetry(n => n + 1)}
         onToast={onToast}
       />}
@@ -996,6 +1049,7 @@ export function StatsPage({
       <NetWorthStripCard accounts={accounts} onOpen={() => setAccountsOpen(true)} />
       {!isIncome && <CategoryBudgetsCard budgets={stats.categoryBudgets} customCategories={customCategories} onInspect={setDetailCategory} />}
       {!isIncome && <ForecastAndAnomalyCard stats={stats} customCategories={customCategories} />}
+      {recurringRules.length > 0 && <RecurringStripCard rules={recurringRules} onOpen={() => setRecurringOpen(true)} />}
     </>}
 
     {section === 'trend' && <>
@@ -1090,6 +1144,7 @@ export function StatsPage({
       {!isIncome && <TopMerchantsCard title="高频商户" items={stats.topMerchants} />}
       <ReimbursePoolCard pool={stats.reimbursePool} />
       <DebtPoolCard debt={stats.debtSummary} />
+      <RecurringStripCard rules={recurringRules} onOpen={() => setRecurringOpen(true)} />
       {!isIncome && stats.aaPendingCents > 0 && <div className="card flex items-center justify-between !py-3">
         <span className="text-xs text-muted">AA 待结金额</span>
         <b className="num-inline text-sm font-semibold">{money(stats.aaPendingCents)}</b>
@@ -1130,6 +1185,12 @@ export function StatsPage({
     />}
     {accountsOpen && <AccountsSheet
       onClose={() => setAccountsOpen(false)}
+      onChanged={() => setRetry(n => n + 1)}
+      onToast={onToast}
+    />}
+    {recurringOpen && <RecurringSheet
+      customCategories={customCategories}
+      onClose={() => setRecurringOpen(false)}
       onChanged={() => setRetry(n => n + 1)}
       onToast={onToast}
     />}

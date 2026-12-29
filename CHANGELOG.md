@@ -4,6 +4,16 @@
 
 ## [Unreleased]（待发布改动，基线：`v0.3.0`）
 
+### 新增功能与升级（v1.0 第四阶段 · 无感解锁、自动周期入账与开源自动化）
+- **iPhone FaceID / Passkey 无感解锁 + `HttpOnly` Cookie 会话**（[migrations/0008_passkeys_recurring.sql](migrations/0008_passkeys_recurring.sql)、[src/middleware/webauthn.ts](src/middleware/webauthn.ts)、[src/middleware/auth.ts](src/middleware/auth.ts)、[src/routes/auth.ts](src/routes/auth.ts)、[web/src/components/AuthGate.tsx](web/src/components/AuthGate.tsx)、[web/src/pages/SettingsPage.tsx](web/src/pages/SettingsPage.tsx)）：
+  - 基于 Cloudflare Workers 原生 Web Crypto 实现零第三方依赖 WebAuthn（支持 ES256 / RS256、SPKI 与 CBOR 公钥解析、一次性 Challenge 防重放与 IP 阶梯防爆破），在设置页可绑定/管理多台设备的面容 ID / 触控 ID，解锁页一键生物识别登录并保留 6 位 PIN 回退；
+  - 浏览器会话升级为 `HttpOnly; SameSite=Lax`（HTTPS 自动 `Secure`）Cookie，退出同步调用 `POST /api/auth/logout` 清除，快捷指令继续兼容长期 Bearer 令牌。
+- **固定账单 / 房租 / 订阅 / 分期 Cron 自动入账**（[src/db/recurring.ts](src/db/recurring.ts)、[src/services/recurring.ts](src/services/recurring.ts)、[src/routes/recurring.ts](src/routes/recurring.ts)、[src/index.ts](src/index.ts)、[web/src/components/RecurringSheet.tsx](web/src/components/RecurringSheet.tsx)）：
+  - 新增 `recurring_rules` 表与 `/api/recurring` 全套 CRUD 及手动执行接口，配置 Workers Cron（每日北京时间 08:10）按确定性 `dedup_key` 幂等自动入账，支持平/闰年月底回落与分期自动递减完结；
+  - 设置页与统计页提供管理抽屉与一键执行到期入账；全库 JSON 备份与 AI 管家（`query_special_ledgers`）同步覆盖固定账单与分期计划。
+- **国内免 VPN 自定义域名向导、一键升级与 GitHub Actions**（[docs/CUSTOM_DOMAIN.md](docs/CUSTOM_DOMAIN.md)、[scripts/upgrade.mjs](scripts/upgrade.mjs)、[scripts/setup.mjs](scripts/setup.mjs)、[.github/workflows/ci.yml](.github/workflows/ci.yml)、[.github/workflows/deploy.yml](.github/workflows/deploy.yml)）：
+  - 新增国内免 VPN 绑定自有域名保姆级指南与 `npm run upgrade` 一键安全升级脚本（不触碰已有密钥）；新增 PR/Push 自动测试 CI 与供 Fork 朋友使用的 GitHub Actions 一键部署工作流；Service Worker 升级至 `v16`，单测扩充至 48/48。
+
 ### 新增功能与升级（v0.6 第三阶段 · 视觉高级感与专业资产管理）
 - **云端复式账户体系与实时净资产**（[migrations/0007_accounts_budgets.sql](migrations/0007_accounts_budgets.sql)、[src/db/accounts.ts](src/db/accounts.ts)、[src/routes/accounts.ts](src/routes/accounts.ts)、[web/src/components/AccountsSheet.tsx](web/src/components/AccountsSheet.tsx)、[web/src/components/QuickAddModal.tsx](web/src/components/QuickAddModal.tsx)、[web/src/components/EditSheet.tsx](web/src/components/EditSheet.tsx)）：
   - 新增 `accounts` 表与 `transactions.to_account` 双向转账列，支持电子钱包/储蓄卡/信用卡（含额度、账单日、还款日）/现金/理财 5 类账户，纯 SQL 全量实时聚合账户余额、总资产、总负债与净资产，并支持一键从历史流水同步银行卡账户；

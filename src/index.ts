@@ -1,16 +1,18 @@
 import { Hono } from 'hono';
-import type { AppEnv } from './env';
+import type { AppEnv, Env } from './env';
 import { authRoutes } from './routes/auth';
 import { accountsRoutes } from './routes/accounts';
 import { backupRoutes } from './routes/backup';
 import { budgetRoutes } from './routes/budgets';
 import { importRoutes } from './routes/import';
 import { ingestRoutes } from './routes/ingest';
+import { recurringRoutes } from './routes/recurring';
 import { transactionRoutes } from './routes/transactions';
 import { accountRoutes } from './routes/account';
 import { reportRoutes } from './routes/reports';
 import { reimbursementRoutes } from './routes/reimbursements';
 import { debtRoutes } from './routes/debts';
+import { runDueRecurringRules } from './services/recurring';
 import { apiError, HttpError } from './utils/http';
 
 const app = new Hono<AppEnv>();
@@ -55,6 +57,7 @@ app.route('/api/budgets', budgetRoutes);
 app.route('/api/backup', backupRoutes);
 app.route('/api/import', importRoutes);
 app.route('/api/ingest', ingestRoutes);
+app.route('/api/recurring', recurringRoutes);
 app.route('/api/transactions', transactionRoutes);
 app.route('/api/reimbursements', reimbursementRoutes);
 app.route('/api/debts', debtRoutes);
@@ -68,4 +71,16 @@ app.notFound((c) => {
   return c.env.ASSETS ? c.env.ASSETS.fetch(c.req.raw) : c.text('Not Found', 404);
 });
 
-export default app;
+export { app };
+
+export default {
+  fetch: app.fetch,
+  request: app.request.bind(app),
+  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(
+      runDueRecurringRules(env.DB).catch((err) => {
+        console.error('Worker scheduled recurring run failed', err);
+      }),
+    );
+  },
+};

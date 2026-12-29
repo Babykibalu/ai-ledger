@@ -4,6 +4,9 @@ import { apiError } from '../utils/http';
 
 /** Session 有效期：30 天 */
 export const SESSION_TTL_MS = 30 * 24 * 3600 * 1000;
+export const SESSION_TTL_SEC = Math.floor(SESSION_TTL_MS / 1000);
+export const SESSION_COOKIE_NAME = 'ai_ledger_session';
+
 const SESSION_PREFIX = 's1';
 const encoder = new TextEncoder();
 
@@ -80,24 +83,68 @@ export function extractBearer(header: string | undefined | null): string | null 
   return m?.[1]?.trim() || null;
 }
 
-/** 校验凭证：快捷指令长期 Bearer 或 PWA Session，返回鉴权方式；无效返回 null */
-export async function resolveAuth(env: Env, authorization: string | undefined | null): Promise<AuthKind | null> {
-  const token = extractBearer(authorization);
-  if (!token) return null;
-  if (env.API_BEARER_TOKEN && timingSafeEqual(token, env.API_BEARER_TOKEN)) return 'bearer';
-  if (env.APP_ACCESS_PIN && token.startsWith(`${SESSION_PREFIX}.`)) {
-    if (await verifySessionToken(sessionSecret(env), token)) return 'session';
+export function extractSessionCookie(cookieHeader: string | undefined | null): string | null {
+  if (!cookieHeader) return null;
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const name = part.slice(0, eq).trim();
+    if (name !== SESSION_COOKIE_NAME) continue;
+    const raw = part.slice(eq + 1).trim();
+    if (!raw) return null;
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
   }
   return null;
 }
 
-export async function checkAuthenticated(c: Context<AppEnv>): Promise<boolean> {
-  return (await resolveAuth(c.env, c.req.header('Authorization'))) !== null;
+export function isHttpsRequest(c: Context<AppEnv>): boolean {
+  const proto = c.req.header('X-Forwarded-Proto')?.split(',')[0]?.trim().toLowerCase();
+  if (proto === 'https') return true;
+  if (proto === 'http') return false;
+  return c.req.url.startsWith('https://');
 }
 
-/** App 鉴权中间件：接受 Session 或 Bearer 任一 */
+export function buildSessionCookie(token: string, isHttps: boolean): string {
+  return `${SESSION_COOKIE_NAME}=${token}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${SESSION_TTL_SEC}${isHttps ? '; Secure' : ''}`;
+}
+
+export function clearSessionCookie(isHttps: boolean): string {
+  return `${SESSION_COOKIE_NAME}=; HttpOnly; SameSite=Lax; Path=/; Max-Age=0${isHttps ? '; Secure' : ''}`;
+}
+
+/** 校验凭证：支持 Authorization Bearer（快捷指令长期令牌或 PWA Session）与 HttpOnly Session Cookie */
+export async function resolveAuth(
+  env: Env,
+  authorization: string | undefined | null,
+  cookieHeader?: string | undefined | null,
+): Promise<AuthKind | null> {
+  const bearerToken = extractBearer(authorization);
+  if (bearerToken) {
+    if (env.API_BEARER_TOKEN && timingSafeEqual(bearerToken, env.API_BEARER_TOKEN)) return 'bearer';
+    if (env.APP_ACCESS_PIN && bearerToken.startsWith(`${SESSION_PREFIX}.`)) {
+      if (await verifySessionToken(sessionSecret(env), bearerToken)) return 'session';
+    }
+  }
+
+  const cookieToken = extractSessionCookie(cookieHeader);
+  if (cookieToken && env.APP_ACCESS_PIN && cookieToken.startsWith(`${SESSION_PREFIX}.`)) {
+    if (await verifySessionToken(sessionSecret(env), cookieToken)) return 'session';
+  }
+
+  return null;
+}
+
+export async function checkAuthenticated(c: Context<AppEnv>): Promise<boolean> {
+  return (await resolveAuth(c.env, c.req.header('Authorization'), c.req.header('Cookie'))) !== null;
+}
+
+/** App 鉴权中间件：接受 Session（Header 或 HttpOnly Cookie）或 Bearer 任一 */
 export const requireAuth: MiddlewareHandler<AppEnv> = async (c, next) => {
-  const kind = await resolveAuth(c.env, c.req.header('Authorization'));
+  const kind = await resolveAuth(c.env, c.req.header('Authorization'), c.req.header('Cookie'));
   if (!kind) return apiError(c, 401, '未登录或令牌无效', 'UNAUTHORIZED');
   c.set('authKind', kind);
   await next();

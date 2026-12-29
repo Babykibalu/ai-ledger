@@ -18,6 +18,9 @@
       "migrations_dir": "migrations"
     }
   ],
+  "triggers": {
+    "crons": ["10 0 * * *"]
+  },
   "vars": {
     "AI_PROVIDER": "auto",
     "GEMINI_MODEL": "gemini-3.5-flash-lite",

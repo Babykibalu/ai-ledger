@@ -1,20 +1,23 @@
 import { useEffect, useRef, useState, type ChangeEvent } from 'react';
 import {
-  Check, ChevronRight, Copy, CreditCard, Database, Download, FileSpreadsheet, Landmark,
-  Pencil, Plus, RotateCcw, Tags, Trash2, Upload,
+  CalendarSync, Check, ChevronRight, Copy, CreditCard, Database, Download, FileSpreadsheet,
+  Landmark, Pencil, Plus, RotateCcw, ScanFace, Tags, Trash2, Upload,
 } from 'lucide-react';
 import { EXPENSE_CATEGORIES } from '@shared/categories';
 import type {
   AccountsSummaryResponse, AppSettings, AuthStatusResponse, CategoryBudgetDTO,
-  CreateTransactionInput, CustomCategory, MerchantRuleDTO, UpdateSettingsInput,
+  CreateTransactionInput, CustomCategory, MerchantRuleDTO, PasskeyCredentialDTO,
+  RecurringRuleDTO, UpdateSettingsInput,
 } from '@shared/types';
 import {
-  deleteCategoryBudget, deleteRule, downloadFullBackup, getAccountsSummary, importFullBackup,
-  listCategoryBudgets, listRules, updateSettings, upsertCategoryBudget,
+  deleteCategoryBudget, deletePasskey, deleteRule, downloadFullBackup, getAccountsSummary,
+  importFullBackup, isPasskeySupported, listCategoryBudgets, listPasskeys, listRecurringRules,
+  listRules, registerPasskey, updateSettings, upsertCategoryBudget,
 } from '../api/client';
 import { AccountsSheet } from '../components/AccountsSheet';
 import { BillImportSheet } from '../components/BillImportSheet';
 import { CategoryIcon } from '../components/CategoryIcon';
+import { RecurringSheet } from '../components/RecurringSheet';
 import { CORE_THEMES, EXTRA_SKINS, type useTheme } from '../hooks/useTheme';
 import { addBankCard, loadBankCards, removeBankCard, resetBankCards } from '../utils/bankCards';
 import { centsToYuan, formatMoney, parseAmount } from '../utils/format';
@@ -78,6 +81,13 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
   const [newCard, setNewCard] = useState('');
   const [accountsSummary, setAccountsSummary] = useState<AccountsSummaryResponse>();
   const [accountsOpen, setAccountsOpen] = useState(false);
+  const [recurringRules, setRecurringRules] = useState<RecurringRuleDTO[]>([]);
+  const [recurringOpen, setRecurringOpen] = useState(false);
+  const [passkeys, setPasskeys] = useState<PasskeyCredentialDTO[]>([]);
+  const [passkeyName, setPasskeyName] = useState('');
+  const [bindingPasskey, setBindingPasskey] = useState(false);
+  const [confirmPasskeyId, setConfirmPasskeyId] = useState<string | null>(null);
+  const passkeySupported = isPasskeySupported();
   const [catBudgets, setCatBudgets] = useState<CategoryBudgetDTO[]>([]);
   const [budgetCatId, setBudgetCatId] = useState<string>(EXPENSE_CATEGORIES[0]!.id);
   const [catBudgetInput, setCatBudgetInput] = useState('');
@@ -110,6 +120,8 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
       .catch(() => { if (active) setFailed(true); });
     getAccountsSummary().then(data => { if (active) setAccountsSummary(data); }).catch(() => {});
     listCategoryBudgets().then(({ items }) => { if (active) setCatBudgets(items); }).catch(() => {});
+    listRecurringRules().then(({ items }) => { if (active) setRecurringRules(items); }).catch(() => {});
+    listPasskeys().then(({ items }) => { if (active) setPasskeys(items); }).catch(() => {});
     return () => { active = false; };
   }, [retry, isOnline]);
 
@@ -246,6 +258,43 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
     ...settings.customCategories.filter(c => !c.kind || c.kind === 'expense'),
   ];
   const activeAccountsCount = (accountsSummary?.items ?? []).filter(a => !a.archived).length;
+
+  async function handleBindPasskey() {
+    if (bindingPasskey || !isOnline || !passkeySupported) return;
+    setBindingPasskey(true);
+    try {
+      const cred = await registerPasskey(passkeyName.trim() || undefined);
+      setPasskeys(prev => [cred, ...prev.filter(p => p.id !== cred.id)]);
+      setPasskeyName('');
+      onToast(`已绑定生物识别设备「${cred.deviceName}」`);
+    } catch (error) {
+      const name = error instanceof Error ? error.name : '';
+      if (name === 'NotAllowedError' || name === 'AbortError') {
+        onToast('已取消绑定通行密钥');
+      } else {
+        onToast(error instanceof Error ? error.message : '绑定失败，请重试');
+      }
+    } finally {
+      setBindingPasskey(false);
+    }
+  }
+
+  async function handleDeletePasskey(id: string) {
+    if (bindingPasskey || !isOnline) return;
+    setBindingPasskey(true);
+    try {
+      await deletePasskey(id);
+      setPasskeys(prev => prev.filter(p => p.id !== id));
+      setConfirmPasskeyId(null);
+      onToast('已移除该通行密钥');
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : '移除失败，请重试');
+    } finally {
+      setBindingPasskey(false);
+    }
+  }
+
+  const activeRecurringCount = recurringRules.filter(r => r.active).length;
 
   async function copyEndpoint() {
     try {
@@ -437,6 +486,26 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
                 : accountsSummary && activeAccountsCount > 0
                   ? `净资产 ${formatMoney(accountsSummary.netWorthCents)} · 共 ${activeAccountsCount} 个活跃账户`
                   : '同步储蓄卡、信用卡与电子钱包，自动追踪余额与净资产'}
+            </p>
+          </div>
+        </div>
+        <ChevronRight size={16} className="shrink-0 text-muted" aria-hidden="true" />
+      </button>
+
+      <button type="button" disabled={!isOnline} onClick={() => setRecurringOpen(true)}
+        className="card flex w-full items-center justify-between gap-3 text-left transition-colors hover:border-accent/50 disabled:opacity-60">
+        <div className="flex min-w-0 items-center gap-3">
+          <span className="grid size-10 shrink-0 place-items-center rounded-2xl bg-[var(--accent-soft)] text-accent" aria-hidden="true">
+            <CalendarSync size={18} />
+          </span>
+          <div className="min-w-0 space-y-0.5">
+            <strong className="block text-sm font-semibold text-ink">固定账单与分期</strong>
+            <p className="truncate text-xs text-muted">
+              {!isOnline
+                ? '离线模式下暂不可管理固定账单'
+                : activeRecurringCount > 0
+                  ? `${activeRecurringCount} 条自动入账规则运行中（每日 Cron 自动记账）`
+                  : '设置房租、会员订阅与分期账单，到期自动入账'}
             </p>
           </div>
         </div>
@@ -686,6 +755,62 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
     <div className="space-y-2">
       <h2 className="section-kicker font-sans">智能识别与同步</h2>
       <section className={panel}>
+        <div className="flex items-start gap-2.5">
+          <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-[var(--accent-soft)] text-accent" aria-hidden="true">
+            <ScanFace size={16} />
+          </span>
+          <div className="min-w-0 space-y-0.5">
+            <h3 className="font-sans text-sm font-semibold">面容 ID / 通行密钥（<span translate="no">Passkey</span>）</h3>
+            <p className="text-xs leading-relaxed text-muted">
+              绑定本机面容 ID 或触控 ID 后，下次打开账本可一键无感解锁，6 位 PIN 仍可随时兜底。
+            </p>
+          </div>
+        </div>
+
+        {!passkeySupported ? (
+          <p className="text-xs text-muted">当前浏览器暂不支持 WebAuthn 通行密钥，请在 iPhone Safari 或现代浏览器中使用。</p>
+        ) : (
+          <>
+            <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); void handleBindPasskey(); }}>
+              <label htmlFor="passkey-device-name" className="sr-only">设备备注名称</label>
+              <input id="passkey-device-name" autoComplete="off" spellCheck={false}
+                disabled={!isOnline || bindingPasskey}
+                value={passkeyName} onChange={e => setPasskeyName(e.target.value)}
+                placeholder="设备备注，如：我的 iPhone…"
+                className="min-w-0 flex-1 rounded-xl border border-line bg-[var(--card-soft)] px-3.5 py-2 text-sm text-ink placeholder:text-muted" />
+              <button type="submit" disabled={!isOnline || bindingPasskey}
+                className="btn-primary shrink-0 !py-2 text-xs">
+                {bindingPasskey ? '绑定中…' : '绑定当前设备'}
+              </button>
+            </form>
+
+            {passkeys.length > 0 && <div className="ledger-divider">
+              {passkeys.map(cred => (
+                <div key={cred.id} className={row + ' py-2 first:pt-0 last:pb-0'}>
+                  <div className="min-w-0 flex-1">
+                    <strong className="block truncate text-xs font-semibold text-ink">{cred.deviceName}</strong>
+                    <p className="text-[11px] text-muted">
+                      绑定于 {cred.createdAt.slice(0, 10)}
+                      {cred.lastUsedAt ? ` · 最近使用 ${cred.lastUsedAt.slice(0, 10)}` : ''}
+                    </p>
+                  </div>
+                  {confirmPasskeyId === cred.id ? <div className="flex items-center gap-2 text-xs">
+                    <button type="button" className="text-muted hover:text-ink"
+                      onClick={() => setConfirmPasskeyId(null)}>取消</button>
+                    <button type="button" disabled={bindingPasskey}
+                      className="rounded-lg bg-[var(--danger-soft)] px-2.5 py-1 font-semibold text-[var(--danger)]"
+                      onClick={() => void handleDeletePasskey(cred.id)}>确认移除</button>
+                  </div> : <button type="button" disabled={bindingPasskey || !isOnline}
+                    className="rounded-lg px-2 py-1 text-xs font-medium text-[var(--danger)] hover:bg-[var(--danger-soft)]"
+                    onClick={() => setConfirmPasskeyId(cred.id)}>移除</button>}
+                </div>
+              ))}
+            </div>}
+          </>
+        )}
+      </section>
+
+      <section className={panel}>
         <h3 className="font-sans text-sm font-semibold"><span translate="no">AI</span> 引擎偏好</h3>
         <div className="segmented grid-cols-4" role="group" aria-label="AI 引擎偏好">
           {(['auto', 'gemini', 'openai', 'fallback'] as const).map(aiProvider =>
@@ -873,6 +998,13 @@ export function SettingsPage({ settings, providers, themeState, offlineQueue, is
 
     {accountsOpen && <AccountsSheet
       onClose={() => setAccountsOpen(false)}
+      onChanged={() => { onDataChanged?.(); setRetry(n => n + 1); }}
+      onToast={onToast}
+    />}
+
+    {recurringOpen && <RecurringSheet
+      customCategories={settings.customCategories}
+      onClose={() => setRecurringOpen(false)}
       onChanged={() => { onDataChanged?.(); setRetry(n => n + 1); }}
       onToast={onToast}
     />}
